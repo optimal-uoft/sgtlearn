@@ -143,6 +143,9 @@ struct CartTransaction {
     std::size_t complete_rollouts = 0;
     std::size_t hybrid_rollouts = 0;
     std::size_t cache_hits = 0;
+    std::size_t data_solution_cache_hits = 0;
+    std::size_t shape_cache_hits = 0;
+    std::size_t shape_solution_cache_hits = 0;
     double heuristic_time = 0.0;
     bool detached = false;
     bool aborted = false;
@@ -216,16 +219,19 @@ struct AoDataState {
     std::vector<std::shared_ptr<const FeatureContext>> contexts;
     std::vector<ShapeEdge> actions;
     ShapeId best_shape;
+    std::shared_ptr<const Tree> cached_solution;
 };
 
 struct AoShapeState {
     Shape shape;
+    KeyPtr parent_key;
     int depth = 0;
     AoRef parent;
     double dual = 0.0;
     double primal = 0.0;
     double heuristic = 0.0;
     double commit_heuristic = 0.0;
+    double cache_floor = 0.0;
     bool expanded = false;
     bool solved = false;
     CommitId commit;
@@ -233,6 +239,7 @@ struct AoShapeState {
     std::vector<ShapeEdge> refinements;
     ShapeId best_refinement;
     bool best_is_commit = true;
+    std::shared_ptr<const Tree> cached_solution;
 };
 
 struct AoCommitState {
@@ -248,10 +255,15 @@ struct AoCommitState {
     DataId left, right;
 };
 
-struct CacheEntry {
+struct DataCacheEntry {
     double dual = 0.0;
     double heuristic = 0.0;
+    bool solved = false;
+    double primal = std::numeric_limits<double>::infinity();
+    std::shared_ptr<const Tree> optimal_action;
 };
+
+using CacheEntry = DataCacheEntry;
 
 struct DatasetKey {
     std::vector<std::uint64_t> membership;
@@ -264,40 +276,93 @@ struct DatasetKeyHash {
     std::size_t operator()(const DatasetKey& key) const { return key.hash; }
 };
 
-// Values are deliberately independent of live AO* states and final Tree objects.  The cache
-// is per fit and exact-depth only; it is never a source of primal witnesses.
+struct ShapeSwitchpointKey {
+    std::uint64_t mask = 0;
+    std::vector<int> overflow;  // populated only when n_bins > 64
+
+    bool operator==(const ShapeSwitchpointKey& other) const {
+        return mask == other.mask && overflow == other.overflow;
+    }
+};
+
+struct ShapeSwitchpointKeyHash {
+    std::size_t operator()(const ShapeSwitchpointKey& key) const noexcept {
+        if (key.overflow.empty()) return std::hash<std::uint64_t>{}(key.mask);
+        std::size_t h = 0x9e3779b97f4a7c15ULL;
+        for (int p : key.overflow) {
+            h ^= std::hash<int>{}(p) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+        }
+        return h;
+    }
+};
+
+inline ShapeSwitchpointKey make_switchpoint_key(const std::vector<int>& change_points,
+                                                std::size_t n_bins) {
+    ShapeSwitchpointKey key;
+    if (n_bins <= 64) {
+        std::uint64_t mask = 0;
+        for (int p : change_points) mask |= (std::uint64_t{1} << static_cast<unsigned>(p));
+        key.mask = mask;
+    } else {
+        key.overflow = change_points;
+    }
+    return key;
+}
+
+struct ShapeCacheEntry {
+    double dual = 0.0;
+    double heuristic = 0.0;
+    bool solved = false;
+    double primal = std::numeric_limits<double>::infinity();
+    std::shared_ptr<const Tree> optimal_action;
+};
+
+// Multi-level Data state cache: depth -> dataset_size -> dataset_bitmap.
+// Stores both unsolved (dual, heuristic) bounds and solved (primal, optimal_action)
+// immutable Tree solutions. Outer depth levels are lazily allocated on first store.
+// All peek* methods are strictly const and thread-safe for concurrent reads.
 class SubproblemCache {
 public:
-    void reset(std::size_t n_samples, bool enabled) {
-        buckets_.clear();
-        if (enabled) buckets_.resize(n_samples + 1);
+    void reset(int max_depth, std::size_t n_samples, bool enabled) {
+        levels_.clear();
+        enabled_ = enabled;
+        n_samples_ = n_samples;
         hits_ = stores_ = 0;
+        if (enabled && max_depth >= 0) {
+            levels_.resize(static_cast<std::size_t>(max_depth) + 1);
+        }
     }
 
-    std::optional<CacheEntry> lookup(const std::vector<std::int32_t>& ids,
-                                     std::size_t n_samples, int depth) {
+    std::optional<DataCacheEntry> lookup(const std::vector<std::int32_t>& ids,
+                                         std::size_t n_samples, int depth) {
         auto result = peek(ids, n_samples, depth);
         if (result) ++hits_;
         return result;
     }
 
-    std::optional<CacheEntry> peek(const std::vector<std::int32_t>& ids,
-                                   std::size_t n_samples, int depth) const {
-        if (ids.size() >= buckets_.size()) return std::nullopt;
+    std::optional<DataCacheEntry> peek(const std::vector<std::int32_t>& ids,
+                                       std::size_t n_samples, int depth) const {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
+            return std::nullopt;
+        const auto& by_size = levels_[static_cast<std::size_t>(depth)];
+        if (ids.size() >= by_size.size() || by_size[ids.size()].empty()) return std::nullopt;
         return peek_key(make_key(ids, n_samples), ids.size(), depth);
     }
 
     // Keyed variants: `key` is make_key(ids) for a sample set of `size` members.
-    std::optional<CacheEntry> peek_key(const DatasetKey& key, std::size_t size, int depth) const {
-        if (size >= buckets_.size()) return std::nullopt;
-        const auto dataset = buckets_[size].find(key);
-        if (dataset == buckets_[size].end()) return std::nullopt;
-        const auto value = dataset->second.find(depth);
-        if (value == dataset->second.end()) return std::nullopt;
-        return value->second;
+    std::optional<DataCacheEntry> peek_key(const DatasetKey& key, std::size_t size, int depth) const {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
+            return std::nullopt;
+        const auto& by_size = levels_[static_cast<std::size_t>(depth)];
+        if (size >= by_size.size()) return std::nullopt;
+        const auto& bucket = by_size[size];
+        if (bucket.empty()) return std::nullopt;
+        const auto found = bucket.find(key);
+        if (found == bucket.end()) return std::nullopt;
+        return found->second;
     }
 
-    std::optional<CacheEntry> lookup_key(const DatasetKey& key, std::size_t size, int depth) {
+    std::optional<DataCacheEntry> lookup_key(const DatasetKey& key, std::size_t size, int depth) {
         auto result = peek_key(key, size, depth);
         if (result) ++hits_;
         return result;
@@ -307,16 +372,19 @@ public:
 
     bool store_search(const std::vector<std::int32_t>& ids, std::size_t n_samples,
                       int depth, double dual, double heuristic) {
-        if (ids.size() >= buckets_.size()) return false;
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || ids.size() > n_samples_) return false;
         return store_search_key(make_key(ids, n_samples), ids.size(), depth, dual, heuristic);
     }
 
     bool store_cart_if_absent_key(const DatasetKey& key, std::size_t size,
                                   int depth, double dual, double heuristic) {
-        if (size >= buckets_.size()) return false;
-        auto& depths = buckets_[size][key];
-        if (depths.find(depth) != depths.end()) return false;
-        depths.emplace(depth, CacheEntry{dual, heuristic});
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || size > n_samples_) return false;
+        auto& bucket = ensure_bucket(depth, size);
+        if (bucket.find(key) != bucket.end()) return false;
+        bucket.emplace(key, DataCacheEntry{dual, heuristic, false,
+                                           std::numeric_limits<double>::infinity(), {}});
         ++stores_;
         return true;
     }
@@ -341,14 +409,17 @@ public:
 
     bool store_search_key(const DatasetKey& key, std::size_t size,
                           int depth, double dual, double heuristic) {
-        if (size >= buckets_.size()) return false;
-        auto& depths = buckets_[size][key];
-        const auto found = depths.find(depth);
-        if (found == depths.end()) {
-            depths.emplace(depth, CacheEntry{dual, heuristic});
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || size > n_samples_) return false;
+        auto& bucket = ensure_bucket(depth, size);
+        const auto found = bucket.find(key);
+        if (found == bucket.end()) {
+            bucket.emplace(key, DataCacheEntry{dual, heuristic, false,
+                                               std::numeric_limits<double>::infinity(), {}});
             ++stores_;
             return true;
         }
+        if (found->second.solved) return false;
         const double old_dual = found->second.dual;
         const double old_heuristic = found->second.heuristic;
         found->second.dual = std::max(old_dual, dual);
@@ -357,9 +428,33 @@ public:
         return found->second.dual != old_dual || old_heuristic != heuristic;
     }
 
+    bool store_solved_key(const DatasetKey& key, std::size_t size, int depth,
+                          double primal, double heuristic,
+                          std::shared_ptr<const Tree> optimal_action) {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || size > n_samples_ || !optimal_action) return false;
+        auto& bucket = ensure_bucket(depth, size);
+        const auto found = bucket.find(key);
+        if (found == bucket.end()) {
+            bucket.emplace(key, DataCacheEntry{primal, heuristic, true, primal,
+                                               std::move(optimal_action)});
+            ++stores_;
+            return true;
+        }
+        if (found->second.solved) return false;
+        found->second.dual = primal;
+        found->second.heuristic = heuristic;
+        found->second.solved = true;
+        found->second.primal = primal;
+        found->second.optimal_action = std::move(optimal_action);
+        ++stores_;
+        return true;
+    }
+
     bool store_cart_if_absent(const std::vector<std::int32_t>& ids, std::size_t n_samples,
                               int depth, double dual, double heuristic) {
-        if (ids.size() >= buckets_.size()) return false;
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || ids.size() > n_samples_) return false;
         return store_cart_if_absent_key(make_key(ids, n_samples), ids.size(), depth, dual, heuristic);
     }
 
@@ -367,9 +462,129 @@ public:
     std::size_t stores() const { return stores_; }
 
 private:
-    using Depths = std::unordered_map<int, CacheEntry>;
-    using Bucket = std::unordered_map<DatasetKey, Depths, DatasetKeyHash>;
-    std::vector<Bucket> buckets_;
+    using Bucket = std::unordered_map<DatasetKey, DataCacheEntry, DatasetKeyHash>;
+
+    Bucket& ensure_bucket(int depth, std::size_t size) {
+        auto& by_size = levels_[static_cast<std::size_t>(depth)];
+        if (by_size.empty()) by_size.resize(n_samples_ + 1);
+        return by_size[size];
+    }
+
+    // levels_[depth][dataset_size] -> unordered_map<DatasetKey, DataCacheEntry>
+    std::vector<std::vector<Bucket>> levels_;
+    bool enabled_ = false;
+    std::size_t n_samples_ = 0;
+    std::size_t hits_ = 0;
+    std::size_t stores_ = 0;
+};
+
+// Multi-level Shape function state cache:
+//   depth -> dataset_size -> feature -> dataset_bitmap -> switchpoint_set.
+// Outer levels are lazily allocated on first store so memory stays tiny.
+// peek() is strictly const and thread-safe for concurrent reads inside parallel_for.
+class ShapeStateCache {
+public:
+    void reset(int max_depth, std::size_t n_samples, std::size_t n_features, bool enabled) {
+        levels_.clear();
+        enabled_ = enabled;
+        n_samples_ = n_samples;
+        n_features_ = n_features;
+        hits_ = stores_ = 0;
+        if (enabled && max_depth >= 0) {
+            levels_.resize(static_cast<std::size_t>(max_depth) + 1);
+        }
+    }
+
+    std::optional<ShapeCacheEntry> peek(int depth, std::size_t size, int feature,
+                                        const DatasetKey& dataset_key,
+                                        const ShapeSwitchpointKey& sp_key) const {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
+            return std::nullopt;
+        const auto& by_size = levels_[static_cast<std::size_t>(depth)];
+        if (size >= by_size.size()) return std::nullopt;
+        const auto& by_feature = by_size[size];
+        if (feature < 0 || static_cast<std::size_t>(feature) >= by_feature.size())
+            return std::nullopt;
+        const auto& by_dataset = by_feature[static_cast<std::size_t>(feature)];
+        if (by_dataset.empty()) return std::nullopt;
+        const auto ds_it = by_dataset.find(dataset_key);
+        if (ds_it == by_dataset.end()) return std::nullopt;
+        const auto sp_it = ds_it->second.find(sp_key);
+        if (sp_it == ds_it->second.end()) return std::nullopt;
+        return sp_it->second;
+    }
+
+    void record_hits(std::size_t count) { hits_ += count; }
+
+    bool store_unsolved(int depth, std::size_t size, int feature,
+                        const DatasetKey& dataset_key, const ShapeSwitchpointKey& sp_key,
+                        double dual, double heuristic) {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || size > n_samples_ || feature < 0
+            || static_cast<std::size_t>(feature) >= n_features_) return false;
+        auto& sp_map = ensure_dataset_map(depth, size, feature)[dataset_key];
+        const auto found = sp_map.find(sp_key);
+        if (found == sp_map.end()) {
+            sp_map.emplace(sp_key, ShapeCacheEntry{dual, heuristic, false,
+                                                   std::numeric_limits<double>::infinity(), {}});
+            ++stores_;
+            return true;
+        }
+        if (found->second.solved) return false;
+        const double old_dual = found->second.dual;
+        const double old_heuristic = found->second.heuristic;
+        found->second.dual = std::max(old_dual, dual);
+        found->second.heuristic = heuristic;
+        if (found->second.dual != old_dual || old_heuristic != heuristic) ++stores_;
+        return found->second.dual != old_dual || old_heuristic != heuristic;
+    }
+
+    bool store_solved(int depth, std::size_t size, int feature,
+                      const DatasetKey& dataset_key, const ShapeSwitchpointKey& sp_key,
+                      double primal, double heuristic,
+                      std::shared_ptr<const Tree> optimal_action) {
+        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
+            || size > n_samples_ || feature < 0
+            || static_cast<std::size_t>(feature) >= n_features_
+            || !optimal_action) return false;
+        auto& sp_map = ensure_dataset_map(depth, size, feature)[dataset_key];
+        const auto found = sp_map.find(sp_key);
+        if (found == sp_map.end()) {
+            sp_map.emplace(sp_key, ShapeCacheEntry{primal, heuristic, true, primal,
+                                                   std::move(optimal_action)});
+            ++stores_;
+            return true;
+        }
+        if (found->second.solved) return false;
+        found->second.dual = primal;
+        found->second.heuristic = heuristic;
+        found->second.solved = true;
+        found->second.primal = primal;
+        found->second.optimal_action = std::move(optimal_action);
+        ++stores_;
+        return true;
+    }
+
+    std::size_t hits() const { return hits_; }
+    std::size_t stores() const { return stores_; }
+
+private:
+    using SwitchpointMap = std::unordered_map<ShapeSwitchpointKey, ShapeCacheEntry, ShapeSwitchpointKeyHash>;
+    using DatasetMap = std::unordered_map<DatasetKey, SwitchpointMap, DatasetKeyHash>;
+
+    DatasetMap& ensure_dataset_map(int depth, std::size_t size, int feature) {
+        auto& by_size = levels_[static_cast<std::size_t>(depth)];
+        if (by_size.empty()) by_size.resize(n_samples_ + 1);
+        auto& by_feature = by_size[size];
+        if (by_feature.empty()) by_feature.resize(n_features_);
+        return by_feature[static_cast<std::size_t>(feature)];
+    }
+
+    // levels_[depth][dataset_size][feature] -> unordered_map<DatasetKey, unordered_map<ShapeSwitchpointKey, ShapeCacheEntry>>
+    std::vector<std::vector<std::vector<DatasetMap>>> levels_;
+    bool enabled_ = false;
+    std::size_t n_samples_ = 0;
+    std::size_t n_features_ = 0;
     std::size_t hits_ = 0;
     std::size_t stores_ = 0;
 };
@@ -696,6 +911,7 @@ public:
         feature_names_ = feature_names;
         preprocessing_time_ = postprocessing_time_ = cart_heuristic_time_ = 0.0;
         cart_reconstructions_ = complete_cart_rollouts_ = hybrid_cart_rollouts_ = 0;
+        data_solution_cache_hits_ = shape_solution_cache_hits_ = 0;
         parallel_candidate_batches_started_ = parallel_candidate_batches_published_ = 0;
         retained_order_entries_ = 0;
         retained_order_sets_ = 0;
@@ -709,7 +925,8 @@ public:
         WorkerRuntime runtime(thread_count);
         worker_runtime_ = &runtime;
         try {
-            cache_.reset(n_samples_, use_cache_);
+            cache_.reset(max_depth_, n_samples_, use_cache_);
+            shape_cache_.reset(max_depth_, n_samples_, n_features_, use_cache_);
             presort();
             std::vector<std::int32_t> root(n_samples_);
             for (std::size_t row = 0; row < n_samples_; ++row)
@@ -800,6 +1017,12 @@ public:
     bool solved() const { require_fitted(); return solved_; }
     std::size_t cache_hits() const { require_fitted(); return cache_.hits(); }
     std::size_t cache_stores() const { require_fitted(); return cache_.stores(); }
+    std::size_t data_solution_cache_hits() const {
+        require_fitted(); return data_solution_cache_hits_;
+    }
+    std::size_t shape_solution_cache_hits() const {
+        require_fitted(); return shape_solution_cache_hits_;
+    }
     bool root_cart_completed() const { require_fitted(); return root_cart_completed_; }
     std::size_t cart_reconstructions() const { require_fitted(); return cart_reconstructions_; }
     std::size_t complete_cart_rollouts() const { require_fitted(); return complete_cart_rollouts_; }
@@ -3462,6 +3685,28 @@ private:
             cache_.store_search(*node.ids, n_samples_, node.depth, node.dual, node.heuristic);
     }
 
+    void store_solved_data_state(const AoDataState& node) {
+        if (!node.cached_solution) return;
+        if (node.key) {
+            cache_.store_solved_key(*node.key, node.ids->size(), node.depth,
+                                    node.primal, node.primal, node.cached_solution);
+        } else {
+            const DatasetKey key = cache_.make_key(*node.ids, n_samples_);
+            cache_.store_solved_key(key, node.ids->size(), node.depth,
+                                    node.primal, node.primal, node.cached_solution);
+        }
+    }
+
+    void store_solved_shape_state(const AoShapeState& node) {
+        if (!node.parent_key || !node.cached_solution) return;
+        const auto sp_key = make_switchpoint_key(
+            node.shape.change_points, node.shape.split.size());
+        shape_cache_.store_solved(
+            node.depth, node.shape.context->parent_ids->size(),
+            node.shape.context->feature, *node.parent_key, sp_key,
+            node.primal, node.primal, node.cached_solution);
+    }
+
     KeyPtr maybe_key(const std::int32_t* ids, std::size_t count) const {
         if (!use_cache_) return {};
         return std::make_shared<const DatasetKey>(cache_.make_key(ids, count, n_samples_));
@@ -3861,6 +4106,9 @@ private:
     void commit_cart_transaction(const CartTransaction& transaction) {
         if (transaction.aborted) return;
         cache_.record_hits(transaction.cache_hits);
+        shape_cache_.record_hits(transaction.shape_cache_hits);
+        data_solution_cache_hits_ += transaction.data_solution_cache_hits;
+        shape_solution_cache_hits_ += transaction.shape_solution_cache_hits;
         cart_heuristic_time_ += transaction.heuristic_time;
         for (const auto& write : transaction.writes) {
             if (write.key)
@@ -3892,6 +4140,9 @@ private:
 
     Tree reconstruct_ao_data(DataId id) {
         const auto& node = data(id);
+        if (node.cached_solution) {
+            return *node.cached_solution;
+        }
         if (node.cart_completed) {
             ++cart_reconstructions_;
             Tree reconstructed = deterministic_cart(*node.ids, node.depth);
@@ -3913,6 +4164,9 @@ private:
 
     Tree reconstruct_ao_shape(ShapeId id) {
         const auto& node = shape_state(id);
+        if (node.cached_solution) {
+            return *node.cached_solution;
+        }
         if (!node.expanded) return committed_leaf_witness(node.shape);
         if (!node.best_is_commit) {
             if (!valid(node.best_refinement))
@@ -3926,14 +4180,30 @@ private:
         return reconstruct_ao_commit(node.commit);
     }
 
+    double context_parent_prediction(const FeatureContext& ctx) const {
+        if (regression_) {
+            SquaredError total;
+            for (const auto& stat : ctx.bin_stats) total.merge(stat);
+            return total.mean();
+        }
+        const std::size_t C = n_classes_;
+        const std::size_t n_bins = ctx.bin_sizes.size();
+        std::vector<int> total_counts(C, 0);
+        const int* bc = ctx.bin_counts.data();
+        for (std::size_t b = 0; b < n_bins; ++b) {
+            const int* row = bc + b * C;
+            for (std::size_t c = 0; c < C; ++c) total_counts[c] += row[c];
+        }
+        return static_cast<double>(majority(total_counts));
+    }
+
     Tree reconstruct_ao_commit(CommitId id) {
         const auto& node = commit_state(id);
         if (!node.expanded) return committed_leaf_witness(node.shape);
         if (!valid(node.left) || !valid(node.right))
             throw std::logic_error("selected commit children are unavailable");
         Tree result;
-        result.prediction = leaf(*node.shape.context->parent_ids,
-                                 counts(*node.shape.context->parent_ids)).prediction;
+        result.prediction = context_parent_prediction(*node.shape.context);
         result.feature = node.shape.context->feature;
         result.thresholds = node.shape.context->thresholds;
         result.split = node.shape.split;
@@ -4044,8 +4314,7 @@ private:
 
     Tree committed_leaf_witness(const Shape& current) const {
         Tree result;
-        result.prediction = leaf(*current.context->parent_ids,
-                                 counts(*current.context->parent_ids)).prediction;
+        result.prediction = context_parent_prediction(*current.context);
         result.feature = current.context->feature;
         result.thresholds = current.context->thresholds;
         result.split = current.split;
@@ -4080,6 +4349,10 @@ private:
         result.leaf_prediction = leaf_prediction;
         result.primal = result.heuristic = leaf_error;
         result.dual = initial_data_dual(leaf_error, depth);
+        if (depth == 0 || result.leaf_error == 0.0) {
+            result.solved = true;
+            return result;
+        }
         bool cache_hit = false;
         result.key = maybe_key(*result.ids);
         if (use_cache_) {
@@ -4088,6 +4361,22 @@ private:
                                             expansion_transaction)
                     : cart_cache_lookup(*result.ids, depth, expansion_transaction)) {
                 cache_hit = true;
+                if (cached->solved && cached->optimal_action) {
+                    result.solved = true;
+                    if (cached->primal < result.leaf_error) {
+                        result.primal = result.dual = cached->primal;
+                        result.heuristic = cached->heuristic;
+                        result.cache_floor = cached->primal;
+                        result.cached_solution = cached->optimal_action;
+                    } else {
+                        result.primal = result.dual = result.heuristic = result.leaf_error;
+                        result.cache_floor = result.leaf_error;
+                    }
+                    result.orders.reset();
+                    if (expansion_transaction) ++expansion_transaction->data_solution_cache_hits;
+                    else ++data_solution_cache_hits_;
+                    return result;
+                }
                 result.cache_floor = cached->dual;
                 result.dual = std::min(result.primal, std::max(result.dual, cached->dual));
                 result.heuristic = cached->heuristic;
@@ -4202,21 +4491,68 @@ private:
 
     std::optional<AoShapeState> make_ao_shape(
         Shape current, int depth, AoRef parent,
-        CartTransaction& transaction, const FeatureOrders* ro_parent_orders = nullptr) {
+        CartTransaction& transaction, const FeatureOrders* ro_parent_orders = nullptr,
+        const KeyPtr& parent_key = {}) {
+        const int child_depth = depth - 1;
+        const double commit_dual = initial_data_dual(current.left.leaf_error, child_depth)
+            + initial_data_dual(current.right.leaf_error, child_depth);
+        const bool may_refine = static_cast<int>(current.change_points.size()) < max_order_
+            && current.change_points.back() + 1 < static_cast<int>(current.split.size());
+        const double init_dual = may_refine ? std::min(commit_dual, alpha_) : commit_dual;
+        const double init_primal = current.left.leaf_error + current.right.leaf_error;
+
+        if (use_cache_ && parent_key) {
+            const auto sp_key = make_switchpoint_key(
+                current.change_points, current.split.size());
+            if (const auto cached = shape_cache_.peek(
+                    depth, current.context->parent_ids->size(),
+                    current.context->feature, *parent_key, sp_key)) {
+                if (transaction.detached) ++transaction.shape_cache_hits;
+                else shape_cache_.record_hits(1);
+                if (cached->solved && cached->optimal_action) {
+                    AoShapeState result;
+                    result.shape = std::move(current);
+                    result.parent_key = parent_key;
+                    result.depth = depth;
+                    result.parent = parent;
+                    result.solved = true;
+                    if (cached->primal < init_primal) {
+                        result.dual = result.primal = cached->primal;
+                        result.heuristic = result.commit_heuristic = cached->heuristic;
+                        result.cache_floor = cached->primal;
+                        result.cached_solution = cached->optimal_action;
+                    } else {
+                        result.dual = result.primal = result.heuristic = result.commit_heuristic = init_primal;
+                        result.cache_floor = init_primal;
+                    }
+                    if (transaction.detached) ++transaction.shape_solution_cache_hits;
+                    else ++shape_solution_cache_hits_;
+                    return result;
+                }
+                AoShapeState result;
+                result.shape = std::move(current);
+                result.parent_key = parent_key;
+                result.depth = depth;
+                result.parent = parent;
+                result.primal = init_primal;
+                result.cache_floor = cached->dual;
+                result.dual = std::min(result.primal, std::max(init_dual, cached->dual));
+                result.heuristic = result.commit_heuristic = cached->heuristic;
+                result.solved = result.dual == result.primal;
+                return result;
+            }
+        }
+
         const auto commit_heuristic = transient_commit_heuristic(
-            current, depth - 1, transaction, ro_parent_orders);
+            current, child_depth, transaction, ro_parent_orders);
         if (!commit_heuristic) return std::nullopt;
         AoShapeState result;
         result.shape = std::move(current);
+        result.parent_key = parent_key;
         result.depth = depth;
         result.parent = parent;
-        const int child_depth = depth - 1;
-        const double commit_dual = initial_data_dual(result.shape.left.leaf_error, child_depth)
-            + initial_data_dual(result.shape.right.leaf_error, child_depth);
-        const bool may_refine = static_cast<int>(result.shape.change_points.size()) < max_order_
-            && result.shape.change_points.back() + 1 < static_cast<int>(result.shape.split.size());
-        result.dual = may_refine ? std::min(commit_dual, alpha_) : commit_dual;
-        result.primal = result.shape.left.leaf_error + result.shape.right.leaf_error;
+        result.dual = init_dual;
+        result.primal = init_primal;
         result.heuristic = result.commit_heuristic = *commit_heuristic;
         result.solved = result.dual == result.primal;
         return result;
@@ -4324,6 +4660,7 @@ private:
     void backup_ao_data(DataId id) {
         auto& node = data(id);
         if (!node.expanded) return;
+        const bool was_solved = node.solved;
         const double old_dual = node.dual;
         const double old_primal = node.primal;
         const double old_heuristic = node.heuristic;
@@ -4382,13 +4719,25 @@ private:
         }
         require_bellman_invariants(
             "data state", old_dual, old_primal, node.dual, node.primal);
-        if (use_cache_ && (node.dual != old_dual || node.heuristic != old_heuristic))
-            store_state(node);
+        if (use_cache_) {
+            if (!was_solved && node.solved) {
+                if (!node.cached_solution) {
+                    auto sol = std::make_shared<const Tree>(reconstruct_ao_data(id));
+                    if (sol->cost != node.primal)
+                        throw std::logic_error("cached data solution changed the certified objective");
+                    node.cached_solution = std::move(sol);
+                }
+                store_solved_data_state(node);
+            } else if (!node.solved && (node.dual != old_dual || node.heuristic != old_heuristic)) {
+                store_state(node);
+            }
+        }
     }
 
     void backup_ao_shape(ShapeId id) {
         auto& node = shape_state(id);
         if (!node.expanded) return;
+        const bool was_solved = node.solved;
         const double old_dual = node.dual;
         const double old_primal = node.primal;
 
@@ -4448,11 +4797,21 @@ private:
             bellman_heuristic = std::min(
                 bellman_heuristic, alpha_ + child.heuristic);
         }
-        node.dual = std::min(node.primal, std::max(node.dual, bellman_dual));
+        node.dual = std::min(node.primal,
+            std::max({node.dual, node.cache_floor, bellman_dual}));
         node.heuristic = bellman_heuristic;
         node.solved = node.dual == node.primal;
         require_bellman_invariants(
             "shape function state", old_dual, old_primal, node.dual, node.primal);
+        if (use_cache_ && node.parent_key && !was_solved && node.solved) {
+            if (!node.cached_solution) {
+                auto sol = std::make_shared<const Tree>(reconstruct_ao_shape(id));
+                if (sol->cost != node.primal)
+                    throw std::logic_error("cached shape solution changed the certified objective");
+                node.cached_solution = std::move(sol);
+            }
+            store_solved_shape_state(node);
+        }
     }
 
     void backup_ao_commit(CommitId id) {
@@ -4611,7 +4970,7 @@ private:
                 if (!candidate->left.size || !candidate->right.size) return;
                 auto state = make_ao_shape(
                     std::move(*candidate), node.depth,
-                    {AoKind::data, id.slot}, transaction, ro_parent);
+                    {AoKind::data, id.slot}, transaction, ro_parent, node.key);
                 if (!state) {
                     transaction.aborted = true;
                     return;
@@ -4626,6 +4985,9 @@ private:
                 cart_transaction.complete_rollouts += transaction.complete_rollouts;
                 cart_transaction.hybrid_rollouts += transaction.hybrid_rollouts;
                 cart_transaction.cache_hits += transaction.cache_hits;
+                cart_transaction.data_solution_cache_hits += transaction.data_solution_cache_hits;
+                cart_transaction.shape_cache_hits += transaction.shape_cache_hits;
+                cart_transaction.shape_solution_cache_hits += transaction.shape_solution_cache_hits;
                 cart_transaction.heuristic_time += transaction.heuristic_time;
                 if (results[index]) candidates.push_back(std::move(*results[index]));
             }
@@ -4641,7 +5003,7 @@ private:
                     if (!candidate->left.size || !candidate->right.size) continue;
                     auto state = make_ao_shape(
                         std::move(*candidate), node.depth,
-                        {AoKind::data, id.slot}, cart_transaction, ro_parent);
+                        {AoKind::data, id.slot}, cart_transaction, ro_parent, node.key);
                     if (!state || cart_transaction.aborted) return false;
                     candidates.push_back(std::move(*state));
                 }
@@ -4674,6 +5036,17 @@ private:
         node.contexts_ready = true;
         node.expanded = true;
         commit_cart_transaction(cart_transaction);
+        if (use_cache_) {
+            for (const ShapeId child : allocated) {
+                auto& child_node = shape_state(child);
+                if (child_node.solved && !child_node.cached_solution
+                    && child_node.parent_key && child_node.depth > 1) {
+                    child_node.cached_solution = std::make_shared<const Tree>(
+                        reconstruct_ao_shape(child));
+                    store_solved_shape_state(child_node);
+                }
+            }
+        }
         if (parallel_batch) ++parallel_candidate_batches_published_;
         backup_ao_data(id);
         return true;
@@ -4682,6 +5055,7 @@ private:
     bool expand_ao_shape(ShapeId id) {
         if (search_stopped()) return false;
         const Shape owner_shape = shape_state(id).shape;
+        const KeyPtr owner_key = shape_state(id).parent_key;
         const int depth = shape_state(id).depth;
         CartTransaction cart_transaction;
         auto commit = make_ao_commit(shape_state(id), id, cart_transaction);
@@ -4706,7 +5080,7 @@ private:
                 std::vector<CartTransaction> transactions(task_count);
                 std::vector<std::optional<AoShapeState>> results(task_count);
                 worker_runtime_->parallel_for(
-                    task_count, [this, id, depth, first_point, &owner_shape, ro_parent,
+                    task_count, [this, id, depth, first_point, &owner_shape, &owner_key, ro_parent,
                                  &transactions, &results](std::size_t index) {
                     auto& transaction = transactions[index];
                     transaction.detached = true;
@@ -4731,7 +5105,7 @@ private:
                     if (!refined->left.size || !refined->right.size) return;
                     auto state = make_ao_shape(
                         std::move(*refined), depth,
-                        {AoKind::shape, id.slot}, transaction, ro_parent);
+                        {AoKind::shape, id.slot}, transaction, ro_parent, owner_key);
                     if (!state) {
                         transaction.aborted = true;
                         return;
@@ -4746,6 +5120,9 @@ private:
                     cart_transaction.complete_rollouts += transaction.complete_rollouts;
                     cart_transaction.hybrid_rollouts += transaction.hybrid_rollouts;
                     cart_transaction.cache_hits += transaction.cache_hits;
+                    cart_transaction.data_solution_cache_hits += transaction.data_solution_cache_hits;
+                    cart_transaction.shape_cache_hits += transaction.shape_cache_hits;
+                    cart_transaction.shape_solution_cache_hits += transaction.shape_solution_cache_hits;
                     cart_transaction.heuristic_time += transaction.heuristic_time;
                     if (results[index]) refinements.push_back(std::move(*results[index]));
                 }
@@ -4764,7 +5141,7 @@ private:
                     if (!refined->left.size || !refined->right.size) continue;
                     auto state = make_ao_shape(
                         std::move(*refined), depth,
-                        {AoKind::shape, id.slot}, cart_transaction, ro_parent);
+                        {AoKind::shape, id.slot}, cart_transaction, ro_parent, owner_key);
                     if (!state || cart_transaction.aborted) return false;
                     refinements.push_back(std::move(*state));
                 }
@@ -4798,6 +5175,17 @@ private:
         for (const ShapeId child : refinement_ids) node.refinements.push_back({child, true});
         node.expanded = true;
         commit_cart_transaction(cart_transaction);
+        if (use_cache_) {
+            for (const ShapeId child : refinement_ids) {
+                auto& child_node = shape_state(child);
+                if (child_node.solved && !child_node.cached_solution
+                    && child_node.parent_key && child_node.depth > 1) {
+                    child_node.cached_solution = std::make_shared<const Tree>(
+                        reconstruct_ao_shape(child));
+                    store_solved_shape_state(child_node);
+                }
+            }
+        }
         if (parallel_batch) ++parallel_candidate_batches_published_;
         backup_ao_shape(id);
         return true;
@@ -4855,10 +5243,19 @@ private:
         node.expanded = true;
         commit_cart_transaction(cart_transaction);
         if (use_cache_) {
-            auto& left_node = data(node.left);
-            auto& right_node = data(node.right);
-            store_state(left_node);
-            store_state(right_node);
+            auto store_child = [this](DataId child_id) {
+                auto& child = data(child_id);
+                if (child.depth == 0 || child.leaf_error == 0.0) return;
+                if (child.solved && !child.cached_solution) {
+                    child.cached_solution = std::make_shared<const Tree>(
+                        reconstruct_ao_data(child_id));
+                    store_solved_data_state(child);
+                } else if (!child.solved) {
+                    store_state(child);
+                }
+            };
+            store_child(node.left);
+            store_child(node.right);
         }
         backup_ao_commit(id);
         return true;
@@ -4876,8 +5273,16 @@ private:
         auto root_view = std::make_shared<const std::vector<std::int32_t>>(root_ids);
         const DataId root = allocate_data(make_ao_data(root_view, depth, {}, order_));
         if (use_cache_) {
-            const auto& root_node = data(root);
-            store_state(root_node);
+            auto& root_node = data(root);
+            if (root_node.depth > 0 && root_node.leaf_error > 0.0) {
+                if (root_node.solved && !root_node.cached_solution) {
+                    root_node.cached_solution = std::make_shared<const Tree>(
+                        reconstruct_ao_data(root));
+                    store_solved_data_state(root_node);
+                } else if (!root_node.solved) {
+                    store_state(root_node);
+                }
+            }
         }
         history_.push_back({0, data(root).dual, data(root).primal, 0.0});
         while (!data(root).solved && !search_stopped()) {
@@ -4954,6 +5359,7 @@ private:
     std::vector<int> candidate_counts_;
     bool solved_ = false, root_cart_completed_ = false;
     std::size_t cart_reconstructions_ = 0, complete_cart_rollouts_ = 0, hybrid_cart_rollouts_ = 0;
+    std::size_t data_solution_cache_hits_ = 0, shape_solution_cache_hits_ = 0;
     std::size_t parallel_candidate_batches_started_ = 0;
     std::size_t parallel_candidate_batches_published_ = 0;
     bool use_cache_ = true, terminated_by_memory_ = false;
@@ -4963,6 +5369,7 @@ private:
     std::vector<double> xt_;  // column-major copy of x_ for the split sweeps
     std::vector<std::string> feature_names_;
     SubproblemCache cache_;
+    ShapeStateCache shape_cache_;
     std::vector<std::optional<AoDataState>> ao_data_;
     std::vector<std::optional<AoShapeState>> ao_shapes_;
     std::vector<std::optional<AoCommitState>> ao_commits_;
@@ -4983,6 +5390,8 @@ PYBIND11_MODULE(_literati, module) {
         .def_property_readonly("n_leaves", &LeafEngine::n_leaves).def_property_readonly("solved", &LeafEngine::solved)
         .def_property_readonly("cache_hits", &LeafEngine::cache_hits)
         .def_property_readonly("cache_stores", &LeafEngine::cache_stores)
+        .def_property_readonly("data_solution_cache_hits", &LeafEngine::data_solution_cache_hits)
+        .def_property_readonly("shape_solution_cache_hits", &LeafEngine::shape_solution_cache_hits)
         .def_property_readonly("root_cart_completed", &LeafEngine::root_cart_completed)
         .def_property_readonly("cart_reconstructions", &LeafEngine::cart_reconstructions)
         .def_property_readonly("complete_cart_rollouts", &LeafEngine::complete_cart_rollouts)
