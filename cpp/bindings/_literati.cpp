@@ -128,6 +128,7 @@ struct CartCacheWrite {
     double dual = 0.0;
     double heuristic = 0.0;
     KeyPtr key;
+    std::size_t size = 0;
 };
 
 struct HistoryPoint {
@@ -156,14 +157,13 @@ struct FeatureContext {
     std::shared_ptr<const std::vector<std::int32_t>> parent_ids;
     std::vector<std::uint32_t> bins;
     std::vector<std::size_t> bin_sizes;
-    std::vector<std::vector<int>> bin_counts;
+    std::vector<int> bin_counts;  // flat [n_bins * n_classes_]
     std::vector<SquaredError> bin_stats;
     std::shared_ptr<const FeatureOrders> orders;
 };
 
 struct SideSummary {
     std::size_t size = 0;
-    std::vector<int> counts;
     double leaf_error = 0.0;
     double prediction = 0.0;
 };
@@ -321,11 +321,11 @@ public:
         return true;
     }
 
-    DatasetKey make_key(const std::vector<std::int32_t>& ids, std::size_t n_samples) const {
+    DatasetKey make_key(const std::int32_t* ids, std::size_t count, std::size_t n_samples) const {
         DatasetKey key;
         key.membership.assign((n_samples + 63) / 64, 0);
-        for (const auto id : ids) {
-            const auto index = static_cast<std::size_t>(id);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto index = static_cast<std::size_t>(ids[i]);
             key.membership[index / 64] |= std::uint64_t{1} << (index % 64);
         }
         for (const auto word : key.membership) {
@@ -333,6 +333,10 @@ public:
                 word + 0x9e3779b97f4a7c15ULL + (key.hash << 6) + (key.hash >> 2));
         }
         return key;
+    }
+
+    DatasetKey make_key(const std::vector<std::int32_t>& ids, std::size_t n_samples) const {
+        return make_key(ids.data(), ids.size(), n_samples);
     }
 
     bool store_search_key(const DatasetKey& key, std::size_t size,
@@ -753,22 +757,30 @@ public:
         const auto info = X.request();
         if (info.ndim != 2 || static_cast<std::size_t>(info.shape[1]) != n_features_)
             throw std::invalid_argument("X has invalid prediction dimensions");
-        const auto x = X.unchecked<2>();
+        const auto n_rows = static_cast<std::size_t>(info.shape[0]);
+        const double* x_ptr = static_cast<const double*>(info.ptr);
         py::array_t<double> result(info.shape[0]);
-        auto output = result.mutable_unchecked<1>();
-        for (py::ssize_t row = 0; row < info.shape[0]; ++row) {
-            for (std::size_t feature = 0; feature < n_features_; ++feature)
-                if (!std::isfinite(x(row, static_cast<py::ssize_t>(feature))))
-                    throw std::invalid_argument("X must contain only finite values");
-            const Tree* node = &tree_;
-            while (node->feature >= 0) {
-                const double current = x(row, node->feature);
-                const auto bin = static_cast<std::size_t>(
-                    std::lower_bound(node->thresholds.begin(), node->thresholds.end(), current)
-                    - node->thresholds.begin());
-                node = &node->children[node->split[bin] ? 0 : 1];
+        double* out_ptr = result.mutable_data();
+        const std::size_t nf = n_features_;
+        {
+            py::gil_scoped_release release;
+            for (std::size_t row = 0; row < n_rows; ++row) {
+                const double* row_ptr = x_ptr + row * nf;
+                for (std::size_t feature = 0; feature < nf; ++feature)
+                    if (!std::isfinite(row_ptr[feature]))
+                        throw std::invalid_argument("X must contain only finite values");
+                const Tree* node = &tree_;
+                while (node->feature >= 0) {
+                    const double current = row_ptr[node->feature];
+                    const std::size_t bin = node->thresholds.size() == 1
+                        ? static_cast<std::size_t>(current > node->thresholds[0])
+                        : static_cast<std::size_t>(
+                              std::lower_bound(node->thresholds.begin(), node->thresholds.end(), current)
+                              - node->thresholds.begin());
+                    node = &node->children[node->split[bin] ? 0 : 1];
+                }
+                out_ptr[row] = node->prediction;
             }
-            output(row) = node->prediction;
         }
         return result;
     }
@@ -1206,8 +1218,56 @@ private:
         return sweep_gini_impl<false, false>(list, len, nullptr, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
     }
 
+    struct NodeStats {
+        std::vector<int> counts;
+        long double reg_origin = 0.0L;
+        long double reg_total = 0.0L;
+        bool reg_varying = false;
+        double leaf_cost = 0.0;
+        double leaf_prediction = 0.0;
+        std::size_t sample_count = 0;
+    };
+
+    // [SPEED-6] + [BOUND-1] Reusable per-depth flat presorted feature buffers and
+    // sufficient-statistic frames for CART rollouts (cart_guidance_impl & deterministic_cart).
+    struct RolloutWorkBuf {
+        std::vector<std::vector<std::int32_t>> levels;
+        std::vector<std::vector<std::size_t>> live_feats;
+        std::vector<std::vector<std::int32_t>> left_ids;
+        std::vector<std::vector<std::int32_t>> right_ids;
+        std::vector<std::vector<int>> right_counts;
+        std::vector<NodeStats> stats;
+        std::vector<std::uint8_t> side_tag;
+        std::uint8_t side_gen = 0;
+
+        void ensure_depth(std::size_t d) {
+            if (levels.size() <= d) {
+                const std::size_t n = d + 1;
+                levels.resize(n);
+                live_feats.resize(n);
+                left_ids.resize(n);
+                right_ids.resize(n);
+                right_counts.resize(n);
+                stats.resize(n);
+            }
+        }
+
+        std::uint8_t next_tag(std::size_t n_samples) {
+            if (side_tag.size() < n_samples) {
+                side_tag.assign(n_samples, 0);
+                side_gen = 1;
+                return 1;
+            }
+            if (++side_gen == 0) {
+                std::fill(side_tag.begin(), side_tag.end(), 0);
+                side_gen = 1;
+            }
+            return side_gen;
+        }
+    };
+
     // ext_mask: with filtered_orders, sweep those (parent) orders restricted to ext_mask members.
-    void fill_counts(const std::vector<std::int32_t>& ids, std::vector<int>& out) const {
+    void fill_counts(const std::int32_t* ids, std::size_t m, std::vector<int>& out) const {
         if (regression_) {
             out.clear();
             return;
@@ -1216,20 +1276,618 @@ private:
             out.resize(2);
             const std::int32_t* y = y_.data();
             int c1 = 0;
-            for (const std::int32_t id : ids) c1 += y[id];
-            out[0] = static_cast<int>(ids.size()) - c1;
+            for (std::size_t i = 0; i < m; ++i) c1 += y[ids[i]];
+            out[0] = static_cast<int>(m) - c1;
             out[1] = c1;
             return;
         }
         out.assign(n_classes_, 0);
         const std::int32_t* y = y_.data();
-        for (const std::int32_t id : ids) ++out[static_cast<std::size_t>(y[id])];
+        for (std::size_t i = 0; i < m; ++i) ++out[static_cast<std::size_t>(y[ids[i]])];
+    }
+
+    void fill_counts(const std::vector<std::int32_t>& ids, std::vector<int>& out) const {
+        fill_counts(ids.data(), ids.size(), out);
+    }
+
+    void finalize_classification_stats(NodeStats& st, std::size_t m) const {
+        st.sample_count = m;
+        if (m == 0) {
+            st.leaf_prediction = 0.0;
+            st.leaf_cost = 0.0;
+            return;
+        }
+        if (n_classes_ == 2) {
+            const int label = st.counts[1] > st.counts[0] ? 1 : 0;
+            st.leaf_prediction = static_cast<double>(label);
+            st.leaf_cost = static_cast<double>(m - static_cast<std::size_t>(st.counts[label]));
+            return;
+        }
+        const auto label = majority(st.counts);
+        st.leaf_prediction = static_cast<double>(label);
+        st.leaf_cost = static_cast<double>(m - static_cast<std::size_t>(st.counts[label]));
+    }
+
+    void compute_node_stats(const std::int32_t* ids, std::size_t m, NodeStats& st) const {
+        st.sample_count = m;
+        if (regression_) {
+            st.counts.clear();
+            if (m == 0) {
+                st.reg_origin = 0.0L;
+                st.reg_total = 0.0L;
+                st.reg_varying = false;
+                st.leaf_prediction = 0.0;
+                st.leaf_cost = 0.0;
+                return;
+            }
+            const double* targets = targets_.data();
+            const double origin = targets[ids[0]];
+            long double sum_offset = 0.0L;
+            bool varying = false;
+            for (std::size_t i = 1; i < m; ++i) {
+                const double val = targets[ids[i]];
+                varying |= (val != origin);
+                sum_offset += val - origin;
+            }
+            st.reg_origin = origin;
+            st.reg_total = sum_offset;
+            st.reg_varying = varying;
+            if (!varying) {
+                st.leaf_prediction = origin;
+                st.leaf_cost = 0.0;
+                return;
+            }
+            const long double mean_offset = sum_offset / static_cast<long double>(m);
+            long double loss = 0.0L;
+            for (std::size_t i = 0; i < m; ++i) {
+                const long double d = (targets[ids[i]] - origin) - mean_offset;
+                loss += d * d;
+            }
+            const double mean = static_cast<double>(origin + mean_offset);
+            const long double rounding = (static_cast<long double>(mean) - origin) - mean_offset;
+            st.leaf_prediction = mean;
+            st.leaf_cost = static_cast<double>(loss + rounding * (rounding * m));
+        } else {
+            fill_counts(ids, m, st.counts);
+            finalize_classification_stats(st, m);
+        }
+    }
+
+    // Partition `ids[0..m)` into `wb.left_ids[next_level]` and `wb.right_ids[next_level]`
+    // preserving relative order, and for classification also accumulate left/right class counts.
+    bool partition_rollout(RolloutWorkBuf& wb, std::size_t next_level,
+                           const std::int32_t* ids, std::size_t m, const Split& split,
+                           const NodeStats& parent_stats,
+                           std::size_t& nl_out, std::size_t& nr_out,
+                           std::vector<int>& left_counts_out, std::vector<int>& right_counts_out,
+                           bool poll_search) {
+        wb.ensure_depth(next_level);
+        auto& lvec = wb.left_ids[next_level];
+        auto& rvec = wb.right_ids[next_level];
+        if (lvec.size() < m) lvec.resize(m);
+        if (rvec.size() < m) rvec.resize(m);
+        std::int32_t* __restrict ldst = lvec.data();
+        std::int32_t* __restrict rdst = rvec.data();
+        const double* col = col_ptr(static_cast<std::size_t>(split.feature));
+        const double threshold = split.threshold;
+        std::size_t nl = 0, nr = 0;
+        if (regression_) {
+            for (std::size_t i = 0; i < m; ++i) {
+                if (poll_search && (i & 255U) == 0 && i > 0
+                    && (deadline_expired() || memory_limit_exceeded())) {
+                    return false;
+                }
+                const std::int32_t id = ids[i];
+                if (col[id] <= threshold) ldst[nl++] = id;
+                else rdst[nr++] = id;
+            }
+        } else if (n_classes_ == 2) {
+            const std::int32_t* y = y_.data();
+            int lc1 = 0;
+            for (std::size_t i = 0; i < m; ++i) {
+                if (poll_search && (i & 255U) == 0 && i > 0
+                    && (deadline_expired() || memory_limit_exceeded())) {
+                    return false;
+                }
+                const std::int32_t id = ids[i];
+                if (col[id] <= threshold) {
+                    ldst[nl++] = id;
+                    lc1 += y[id];
+                } else {
+                    rdst[nr++] = id;
+                }
+            }
+            left_counts_out.resize(2);
+            right_counts_out.resize(2);
+            const int lc0 = static_cast<int>(nl) - lc1;
+            left_counts_out[0] = lc0;
+            left_counts_out[1] = lc1;
+            right_counts_out[0] = parent_stats.counts[0] - lc0;
+            right_counts_out[1] = parent_stats.counts[1] - lc1;
+        } else {
+            const std::int32_t* y = y_.data();
+            left_counts_out.assign(n_classes_, 0);
+            for (std::size_t i = 0; i < m; ++i) {
+                if (poll_search && (i & 255U) == 0 && i > 0
+                    && (deadline_expired() || memory_limit_exceeded())) {
+                    return false;
+                }
+                const std::int32_t id = ids[i];
+                if (col[id] <= threshold) {
+                    ldst[nl++] = id;
+                    ++left_counts_out[static_cast<std::size_t>(y[id])];
+                } else {
+                    rdst[nr++] = id;
+                }
+            }
+            right_counts_out.resize(n_classes_);
+            for (std::size_t c = 0; c < n_classes_; ++c) {
+                right_counts_out[c] = parent_stats.counts[c] - left_counts_out[c];
+            }
+        }
+        nl_out = nl;
+        nr_out = nr;
+        return true;
+    }
+
+    // [SPEED-6] Materialize compact per-feature sorted lists into wb.levels[dst_level]
+    // (stride = m + 1 per feature, indexed by f * stride so parallel writes are race-free)
+    // from a FeatureOrders source (local_orders, ro_parent_orders, or global order_).
+    std::size_t materialize_from_orders(
+        RolloutWorkBuf& wb, const FeatureOrders& src_orders,
+        const std::int32_t* ids, std::size_t m, std::size_t dst_level,
+        bool poll_search, bool* aborted) {
+        if (aborted) *aborted = false;
+        if (m < 2 || n_features_ == 0) return 0;
+        wb.ensure_depth(dst_level);
+        auto& out_buf = wb.levels[dst_level];
+        auto& out_feats = wb.live_feats[dst_level];
+        const std::size_t stride = m + 1;
+        const std::size_t needed = n_features_ * stride;
+        if (out_buf.size() < needed) out_buf.resize(needed);
+        if (out_feats.size() < n_features_) out_feats.resize(n_features_);
+
+        std::uint8_t tag = 0;
+        std::uint8_t* side = nullptr;
+        auto ensure_side_tag = [&] {
+            if (!side) {
+                tag = wb.next_tag(n_samples_);
+                side = wb.side_tag.data();
+                for (std::size_t i = 0; i < m; ++i) side[ids[i]] = tag;
+            }
+        };
+
+        std::int32_t* out_ptr = out_buf.data();
+        std::size_t* feats_ptr = out_feats.data();
+        std::size_t out_live = 0;
+        std::size_t work = 0;
+        const bool small_ids = (m <= 128);
+        for (std::size_t f = 0; f < n_features_; ++f) {
+            const auto& fo = src_orders[f];
+            const std::size_t len = fo.size();
+            if (len < 2) continue;
+            const double* col = col_ptr(f);
+            if (col[fo.back()] <= col[fo.front()] + kFeatureThreshold) continue;
+
+            std::int32_t* __restrict dst = out_ptr + f * stride;
+            if (small_ids && len > m * 8) {
+                double lo = col[ids[0]], hi = lo;
+                for (std::size_t i = 1; i < m; ++i) {
+                    const double v = col[ids[i]];
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+                if (hi <= lo + kFeatureThreshold) continue;
+                work += m;
+                if (poll_search && work >= 256) {
+                    work &= 255U;
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        if (aborted) *aborted = true;
+                        return 0;
+                    }
+                }
+                std::memcpy(dst, ids, m * sizeof(std::int32_t));
+                std::sort(dst, dst + m, [col](std::int32_t a, std::int32_t b) {
+                    const double la = col[a];
+                    const double rb = col[b];
+                    return la == rb ? a < b : la < rb;
+                });
+                feats_ptr[out_live++] = f;
+            } else {
+                ensure_side_tag();
+                work += len;
+                if (poll_search && work >= 256) {
+                    work &= 255U;
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        if (aborted) *aborted = true;
+                        return 0;
+                    }
+                }
+                const std::int32_t* __restrict src = fo.data();
+                std::size_t k = 0;
+                for (std::size_t i = 0; i < len; ++i) {
+                    const std::int32_t a = src[i];
+                    dst[k] = a;
+                    k += (side[a] == tag);
+                }
+                if (col[dst[m - 1]] > col[dst[0]] + kFeatureThreshold) {
+                    feats_ptr[out_live++] = f;
+                }
+            }
+        }
+        return out_live;
+    }
+
+    // [SPEED-6] Fused parallel materialize + root best_split from FeatureOrders into wb.levels[0]
+    // (stride = m + 1 per feature). Keeps each compacted feature slice hot in L1 for its sweep.
+    Split materialize_and_best_split_from_orders(
+        RolloutWorkBuf& wb, const FeatureOrders& src_orders,
+        const std::int32_t* ids, std::size_t m, double root_size,
+        const NodeStats& stats, bool poll_search, bool* aborted,
+        std::size_t& live_out) {
+        if (aborted) *aborted = false;
+        live_out = 0;
+        if (m < 2 || n_features_ == 0) return {};
+        if (regression_ ? !stats.reg_varying : stats.leaf_cost == 0.0) return {};
+        if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
+            if (aborted) *aborted = true;
+            return {};
+        }
+        const std::size_t split_work = m > std::numeric_limits<std::size_t>::max() / n_features_
+            ? std::numeric_limits<std::size_t>::max()
+            : m * n_features_;
+        if (!worker_runtime_ || !worker_runtime_->parallel() || n_features_ < 2
+            || split_work < kParallelSplitWork) {
+            live_out = materialize_from_orders(wb, src_orders, ids, m, 0, poll_search, aborted);
+            if (aborted && *aborted) return {};
+            return best_split_flat(
+                wb.levels[0].data(), wb.live_feats[0].data(),
+                live_out, m, root_size, stats, poll_search, aborted);
+        }
+
+        wb.ensure_depth(0);
+        auto& out_buf = wb.levels[0];
+        auto& out_feats = wb.live_feats[0];
+        const std::size_t stride = m + 1;
+        const std::size_t needed = n_features_ * stride;
+        if (out_buf.size() < needed) out_buf.resize(needed);
+        if (out_feats.size() < n_features_) out_feats.resize(n_features_);
+
+        const std::uint8_t tag = wb.next_tag(n_samples_);
+        std::uint8_t* __restrict side = wb.side_tag.data();
+        for (std::size_t i = 0; i < m; ++i) side[ids[i]] = tag;
+
+        const std::pair<long double, long double> reg_stats{stats.reg_origin, stats.reg_total};
+        const std::pair<long double, long double>* reg_ptr = regression_ ? &reg_stats : nullptr;
+        const double parent_impurity = regression_ ? 0.0 : gini(stats.counts, m);
+        const std::int64_t parent_sq = regression_ ? 0 : sum_squares(stats.counts);
+
+        std::atomic<bool> cancelled{false};
+        thread_local std::vector<Split> tl_results;
+        thread_local std::vector<std::uint8_t> tl_live;
+        tl_results.resize(n_features_);
+        tl_live.resize(n_features_);
+        Split* const results_ptr = tl_results.data();
+        std::uint8_t* const live_ptr = tl_live.data();
+        std::int32_t* const out_ptr = out_buf.data();
+        const std::uint8_t* const side_ptr = side;
+        const bool small_ids = (m <= 128);
+
+        auto evaluate = [&](std::size_t f) {
+            live_ptr[f] = 0;
+            results_ptr[f] = {};
+            if (cancelled.load(std::memory_order_relaxed)) return;
+            const auto& fo = src_orders[f];
+            const std::size_t len = fo.size();
+            if (len < 2) return;
+            const double* col = col_ptr(f);
+            if (col[fo.back()] <= col[fo.front()] + kFeatureThreshold) return;
+            std::int32_t* __restrict dst = out_ptr + f * stride;
+            if (small_ids && len > m * 8) {
+                double lo = col[ids[0]], hi = lo;
+                for (std::size_t i = 1; i < m; ++i) {
+                    const double v = col[ids[i]];
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+                if (hi <= lo + kFeatureThreshold) return;
+                std::memcpy(dst, ids, m * sizeof(std::int32_t));
+                std::sort(dst, dst + m, [col](std::int32_t a, std::int32_t b) {
+                    const double la = col[a];
+                    const double rb = col[b];
+                    return la == rb ? a < b : la < rb;
+                });
+            } else {
+                const std::int32_t* __restrict src = fo.data();
+                std::size_t k = 0;
+                for (std::size_t i = 0; i < len; ++i) {
+                    const std::int32_t a = src[i];
+                    dst[k] = a;
+                    k += (side_ptr[a] == tag);
+                }
+                if (col[dst[m - 1]] <= col[dst[0]] + kFeatureThreshold) return;
+            }
+            live_ptr[f] = 1;
+            results_ptr[f] = best_split_for_feature(
+                dst, m, m, root_size, stats.counts, parent_sq,
+                parent_impurity, f, nullptr, poll_search, cancelled, reg_ptr);
+        };
+        worker_runtime_->parallel_for(
+            n_features_, evaluate,
+            std::max<std::size_t>(1, split_work / (kParallelSplitWork / 2)));
+        if (cancelled.load(std::memory_order_relaxed)) {
+            if (aborted) *aborted = true;
+            return {};
+        }
+        std::size_t* feats_ptr = out_feats.data();
+        Split best;
+        for (std::size_t f = 0; f < n_features_; ++f) {
+            if (live_ptr[f]) {
+                feats_ptr[live_out++] = f;
+                if (results_ptr[f].improvement > best.improvement) best = results_ptr[f];
+            }
+        }
+        return best;
+    }
+
+    // [SPEED-6] Linearly branchless-filter parent's flat per-feature lists into wb.levels[dst_level],
+    // pruning features that become constant in the child (stride = n_child + 1 per feature).
+    std::size_t materialize_from_flat(
+        RolloutWorkBuf& wb, const std::int32_t* parent_flat,
+        const std::size_t* parent_live_feats, std::size_t parent_live_count,
+        std::size_t n_parent, const std::int32_t* child_ids, std::size_t n_child,
+        std::size_t dst_level, bool poll_search, bool* aborted) {
+        if (aborted) *aborted = false;
+        if (n_child < 2 || parent_live_count == 0) return 0;
+        wb.ensure_depth(dst_level);
+        auto& out_buf = wb.levels[dst_level];
+        auto& out_feats = wb.live_feats[dst_level];
+        const std::size_t parent_stride = n_parent + 1;
+        const std::size_t child_stride = n_child + 1;
+        const std::size_t needed = n_features_ * child_stride;
+        if (out_buf.size() < needed) out_buf.resize(needed);
+        if (out_feats.size() < parent_live_count) out_feats.resize(parent_live_count);
+
+        const std::uint8_t tag = wb.next_tag(n_samples_);
+        std::uint8_t* __restrict side = wb.side_tag.data();
+        for (std::size_t i = 0; i < n_child; ++i) side[child_ids[i]] = tag;
+
+        std::int32_t* out_ptr = out_buf.data();
+        std::size_t* feats_ptr = out_feats.data();
+        std::size_t out_live = 0;
+        std::size_t work = 0;
+        for (std::size_t fi = 0; fi < parent_live_count; ++fi) {
+            work += n_parent;
+            if (poll_search && work >= 256) {
+                work &= 255U;
+                if (deadline_expired() || memory_limit_exceeded()) {
+                    if (aborted) *aborted = true;
+                    return 0;
+                }
+            }
+            const std::size_t f = parent_live_feats[fi];
+            const std::int32_t* __restrict src = parent_flat + f * parent_stride;
+            std::int32_t* __restrict dst = out_ptr + f * child_stride;
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < n_parent; ++i) {
+                const std::int32_t a = src[i];
+                dst[k] = a;
+                k += (side[a] == tag);
+            }
+            const double* col = col_ptr(f);
+            if (col[dst[n_child - 1]] > col[dst[0]] + kFeatureThreshold) {
+                feats_ptr[out_live++] = f;
+            }
+        }
+        return out_live;
+    }
+
+    // [SPEED-6] + [BOUND-1] Unmasked best_split over flat per-depth presorted lists
+    // (stride = m + 1, indexed by f * stride) with precomputed NodeStats.
+    Split best_split_flat(
+        const std::int32_t* flat_orders, const std::size_t* live_feats,
+        std::size_t live_count, std::size_t m, double root_size,
+        const NodeStats& stats, bool poll_search, bool* aborted) {
+        if (aborted) *aborted = false;
+        if (m < 2 || live_count == 0) return {};
+        if (regression_) {
+            if (!stats.reg_varying) return {};
+        } else if (stats.leaf_cost == 0.0) {
+            return {};
+        }
+        if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
+            if (aborted) *aborted = true;
+            return {};
+        }
+        const std::size_t stride = m + 1;
+        const std::pair<long double, long double> reg_stats{stats.reg_origin, stats.reg_total};
+        const std::pair<long double, long double>* reg_ptr = regression_ ? &reg_stats : nullptr;
+        const double parent_impurity = regression_ ? 0.0 : gini(stats.counts, m);
+        const std::int64_t parent_sq = regression_ ? 0 : sum_squares(stats.counts);
+
+        const std::size_t split_work = m > std::numeric_limits<std::size_t>::max() / live_count
+            ? std::numeric_limits<std::size_t>::max()
+            : m * live_count;
+        if (worker_runtime_ && worker_runtime_->parallel() && live_count >= 2
+            && split_work >= kParallelSplitWork) {
+            std::atomic<bool> cancelled{false};
+            thread_local std::vector<Split> tl_results;
+            tl_results.resize(live_count);
+            Split* const results_ptr = tl_results.data();
+            auto evaluate = [&](std::size_t fi) {
+                const std::size_t f = live_feats[fi];
+                results_ptr[fi] = best_split_for_feature(
+                    flat_orders + f * stride, m, m, root_size, stats.counts, parent_sq,
+                    parent_impurity, f, nullptr, poll_search, cancelled, reg_ptr);
+            };
+            worker_runtime_->parallel_for(
+                live_count, evaluate,
+                std::max<std::size_t>(1, split_work / (kParallelSplitWork / 2)));
+            if (cancelled.load(std::memory_order_relaxed)) {
+                if (aborted) *aborted = true;
+                return {};
+            }
+            Split best;
+            for (std::size_t fi = 0; fi < live_count; ++fi)
+                if (results_ptr[fi].improvement > best.improvement) best = results_ptr[fi];
+            return best;
+        }
+
+        thread_local std::vector<int> left_counts, right_counts;
+        if (!regression_ && n_classes_ != 2) {
+            left_counts.resize(n_classes_);
+            right_counts.resize(n_classes_);
+        }
+        auto stop = [&] {
+            return poll_search && (deadline_expired() || memory_limit_exceeded());
+        };
+        Split best;
+        std::size_t work = 0;
+        for (std::size_t fi = 0; fi < live_count; ++fi) {
+            work += m;
+            if (poll_search && work >= 256) {
+                work &= 255U;
+                if (deadline_expired() || memory_limit_exceeded()) {
+                    if (aborted) *aborted = true;
+                    return {};
+                }
+            }
+            const std::size_t f = live_feats[fi];
+            if (!sweep_any(flat_orders + f * stride, m, nullptr, f, m,
+                           root_size, stats.counts, parent_sq, parent_impurity,
+                           left_counts, right_counts, best, stop, reg_ptr)) {
+                if (aborted) *aborted = true;
+                return {};
+            }
+        }
+        return best;
+    }
+
+    // [SPEED-6] Fused L1-hot branchless compact + unmasked sweep for depth==1 children:
+    // filters each parent feature slice into a thread-local compact buffer (hot in L1)
+    // and sweeps unmasked without writing a full F * n_child level buffer.
+    Split best_split_flat_masked(
+        RolloutWorkBuf& wb,
+        const std::int32_t* parent_flat, const std::size_t* parent_live_feats,
+        std::size_t parent_live_count, std::size_t n_parent,
+        const std::int32_t* child_ids, std::size_t n_child, double root_size,
+        const NodeStats& stats, bool poll_search, bool* aborted) {
+        if (aborted) *aborted = false;
+        if (n_child < 2 || parent_live_count == 0) return {};
+        if (regression_) {
+            if (!stats.reg_varying) return {};
+        } else if (stats.leaf_cost == 0.0) {
+            return {};
+        }
+        if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
+            if (aborted) *aborted = true;
+            return {};
+        }
+        const std::size_t parent_stride = n_parent + 1;
+        const std::uint8_t tag = wb.next_tag(n_samples_);
+        std::uint8_t* __restrict side = wb.side_tag.data();
+        for (std::size_t i = 0; i < n_child; ++i) side[child_ids[i]] = tag;
+
+        const std::pair<long double, long double> reg_stats{stats.reg_origin, stats.reg_total};
+        const std::pair<long double, long double>* reg_ptr = regression_ ? &reg_stats : nullptr;
+        const double parent_impurity = regression_ ? 0.0 : gini(stats.counts, n_child);
+        const std::int64_t parent_sq = regression_ ? 0 : sum_squares(stats.counts);
+
+        const std::size_t split_work = n_parent > std::numeric_limits<std::size_t>::max() / parent_live_count
+            ? std::numeric_limits<std::size_t>::max()
+            : n_parent * parent_live_count;
+        if (worker_runtime_ && worker_runtime_->parallel() && parent_live_count >= 2
+            && split_work >= kParallelSplitWork) {
+            std::atomic<bool> cancelled{false};
+            thread_local std::vector<Split> tl_results;
+            tl_results.resize(parent_live_count);
+            Split* const results_ptr = tl_results.data();
+            const std::uint8_t* const side_ptr = side;
+            auto evaluate = [&](std::size_t fi) {
+                if (cancelled.load(std::memory_order_relaxed)) {
+                    results_ptr[fi] = {};
+                    return;
+                }
+                const std::size_t f = parent_live_feats[fi];
+                const std::int32_t* __restrict src = parent_flat + f * parent_stride;
+                thread_local std::vector<std::int32_t> tl_compact;
+                if (tl_compact.size() < n_child + 1) tl_compact.resize(n_child + 1);
+                std::int32_t* __restrict dst = tl_compact.data();
+                std::size_t k = 0;
+                for (std::size_t i = 0; i < n_parent; ++i) {
+                    const std::int32_t a = src[i];
+                    dst[k] = a;
+                    k += (side_ptr[a] == tag);
+                }
+                const double* col = col_ptr(f);
+                if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) {
+                    results_ptr[fi] = {};
+                    return;
+                }
+                results_ptr[fi] = best_split_for_feature(
+                    dst, k, n_child, root_size, stats.counts, parent_sq,
+                    parent_impurity, f, nullptr, poll_search, cancelled, reg_ptr);
+            };
+            worker_runtime_->parallel_for(
+                parent_live_count, evaluate,
+                std::max<std::size_t>(1, split_work / (kParallelSplitWork / 2)));
+            if (cancelled.load(std::memory_order_relaxed)) {
+                if (aborted) *aborted = true;
+                return {};
+            }
+            Split best;
+            for (std::size_t fi = 0; fi < parent_live_count; ++fi)
+                if (results_ptr[fi].improvement > best.improvement) best = results_ptr[fi];
+            return best;
+        }
+
+        thread_local std::vector<int> left_counts, right_counts;
+        thread_local std::vector<std::int32_t> tl_compact;
+        if (tl_compact.size() < n_child + 1) tl_compact.resize(n_child + 1);
+        std::int32_t* __restrict dst = tl_compact.data();
+        if (!regression_ && n_classes_ != 2) {
+            left_counts.resize(n_classes_);
+            right_counts.resize(n_classes_);
+        }
+        auto stop = [&] {
+            return poll_search && (deadline_expired() || memory_limit_exceeded());
+        };
+        Split best;
+        std::size_t work = 0;
+        for (std::size_t fi = 0; fi < parent_live_count; ++fi) {
+            work += n_parent;
+            if (poll_search && work >= 256) {
+                work &= 255U;
+                if (deadline_expired() || memory_limit_exceeded()) {
+                    if (aborted) *aborted = true;
+                    return {};
+                }
+            }
+            const std::size_t f = parent_live_feats[fi];
+            const std::int32_t* __restrict src = parent_flat + f * parent_stride;
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < n_parent; ++i) {
+                const std::int32_t a = src[i];
+                dst[k] = a;
+                k += (side[a] == tag);
+            }
+            const double* col = col_ptr(f);
+            if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) continue;
+            if (!sweep_any(dst, k, nullptr, f, n_child,
+                           root_size, stats.counts, parent_sq, parent_impurity,
+                           left_counts, right_counts, best, stop, reg_ptr)) {
+                if (aborted) *aborted = true;
+                return {};
+            }
+        }
+        return best;
     }
 
     Split best_split_serial(const std::vector<std::int32_t>& ids, double root_size,
                             bool poll_search, bool* aborted,
                             const FeatureOrders* filtered_orders,
-                            const std::uint8_t* ext_mask = nullptr) {
+                            const std::uint8_t* ext_mask = nullptr,
+                            const NodeStats* precomputed_stats = nullptr) {
         if (aborted) *aborted = false;
         const std::size_t m = ids.size();
         if (m < 2) return {};
@@ -1238,10 +1896,20 @@ private:
             return {};
         }
         thread_local std::vector<int> tl_parent, left_counts, right_counts;
-        auto& parent_counts = tl_parent;
+        const std::vector<int>* parent_counts_ptr = &tl_parent;
         std::pair<long double, long double> reg_stats{0.0L, 0.0L};
         const std::pair<long double, long double>* reg_ptr = nullptr;
-        if (regression_) {
+        if (precomputed_stats) {
+            if (regression_) {
+                if (!precomputed_stats->reg_varying) return {};
+                reg_stats = {precomputed_stats->reg_origin, precomputed_stats->reg_total};
+                reg_ptr = &reg_stats;
+                tl_parent.clear();
+            } else {
+                if (precomputed_stats->leaf_cost == 0.0) return {};
+                parent_counts_ptr = &precomputed_stats->counts;
+            }
+        } else if (regression_) {
             const double* targets = targets_.data();
             const long double origin = targets[ids[0]];
             long double total = 0.0L;
@@ -1254,15 +1922,16 @@ private:
             if (!varying) return {};
             reg_stats = {origin, total};
             reg_ptr = &reg_stats;
-            parent_counts.clear();
+            tl_parent.clear();
         } else {
-            fill_counts(ids, parent_counts);
+            fill_counts(ids, tl_parent);
             if (n_classes_ == 2) {
-                if (parent_counts[0] == 0 || parent_counts[1] == 0) return {};
-            } else if (parent_counts[majority(parent_counts)] == static_cast<int>(m)) {
+                if (tl_parent[0] == 0 || tl_parent[1] == 0) return {};
+            } else if (tl_parent[majority(tl_parent)] == static_cast<int>(m)) {
                 return {};
             }
         }
+        const auto& parent_counts = *parent_counts_ptr;
 
         const std::uint8_t* mask = filtered_orders ? ext_mask : nullptr;
         thread_local std::vector<std::uint8_t> tl_included;
@@ -1342,7 +2011,37 @@ private:
                 }
                 continue;
             }
-            if (masked) ensure_own_mask();
+            if (masked) {
+                ensure_own_mask();
+                work += len;
+                if (poll_search && work >= 256) {
+                    work &= 255U;
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        clear_own_mask();
+                        if (aborted) *aborted = true;
+                        return {};
+                    }
+                }
+                if (local_sorted.size() < m + 1) local_sorted.resize(m + 1);
+                std::int32_t* __restrict dst = local_sorted.data();
+                const std::int32_t* __restrict src = feature_order.data();
+                const std::uint8_t* __restrict mptr = mask;
+                std::size_t k = 0;
+                for (std::size_t i = 0; i < len; ++i) {
+                    const std::int32_t a = src[i];
+                    dst[k] = a;
+                    k += (mptr[a] != 0);
+                }
+                if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) continue;
+                if (!sweep_any(dst, k, nullptr, feature, m,
+                               root_size, parent_counts, parent_sq, parent_impurity,
+                               left_counts, right_counts, best, stop, reg_ptr)) {
+                    clear_own_mask();
+                    if (aborted) *aborted = true;
+                    return {};
+                }
+                continue;
+            }
             work += len;
             if (poll_search && work >= 256) {
                 work &= 255U;
@@ -1352,7 +2051,7 @@ private:
                     return {};
                 }
             }
-            if (!sweep_any(feature_order.data(), len, mask, feature, m,
+            if (!sweep_any(feature_order.data(), len, nullptr, feature, m,
                            root_size, parent_counts, parent_sq, parent_impurity,
                            left_counts, right_counts, best, stop, reg_ptr)) {
                 clear_own_mask();
@@ -1383,7 +2082,26 @@ private:
             }
             return false;
         };
-        if (!sweep_any(list, len, mask, feature, nids, root_size, parent_counts, parent_sq,
+        if (mask) {
+            thread_local std::vector<std::int32_t> tl_compact;
+            if (tl_compact.size() < nids + 1) tl_compact.resize(nids + 1);
+            std::int32_t* __restrict dst = tl_compact.data();
+            const std::int32_t* __restrict src = list;
+            const std::uint8_t* __restrict mptr = mask;
+            std::size_t k = 0;
+            for (std::size_t i = 0; i < len; ++i) {
+                const std::int32_t a = src[i];
+                dst[k] = a;
+                k += (mptr[a] != 0);
+            }
+            const double* col = col_ptr(feature);
+            if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) return {};
+            if (!sweep_any(dst, k, nullptr, feature, nids, root_size, parent_counts, parent_sq,
+                           parent_impurity, left_counts, right_counts, best, stop, precomputed_reg))
+                return {};
+            return best;
+        }
+        if (!sweep_any(list, len, nullptr, feature, nids, root_size, parent_counts, parent_sq,
                        parent_impurity, left_counts, right_counts, best, stop, precomputed_reg))
             return {};
         return best;
@@ -1392,50 +2110,53 @@ private:
     Split best_split(const std::vector<std::int32_t>& ids, double root_size,
                      bool poll_search = false, bool* aborted = nullptr,
                      const FeatureOrders* filtered_orders = nullptr,
-                     const std::uint8_t* ext_mask = nullptr) {
+                     const std::uint8_t* ext_mask = nullptr,
+                     const NodeStats* precomputed_stats = nullptr) {
         if (!worker_runtime_ || !worker_runtime_->parallel() || n_features_ < 2
             || ids.size() * n_features_ < kParallelSplitWork)
             return best_split_serial(
-                ids, root_size, poll_search, aborted, filtered_orders, ext_mask);
-        std::size_t eligible_count = 0;
+                ids, root_size, poll_search, aborted, filtered_orders, ext_mask, precomputed_stats);
+        if (precomputed_stats) {
+            if (regression_ ? !precomputed_stats->reg_varying : precomputed_stats->leaf_cost == 0.0) {
+                if (aborted) *aborted = false;
+                return {};
+            }
+        }
+        thread_local std::vector<std::size_t> tl_eligible;
+        tl_eligible.clear();
         for (std::size_t feature = 0; feature < n_features_; ++feature) {
             const auto& order = filtered_orders
                 ? (*filtered_orders)[feature] : (*order_)[feature];
-            if (feature_is_eligible(order, feature)) ++eligible_count;
+            if (feature_is_eligible(order, feature)) tl_eligible.push_back(feature);
         }
+        const std::size_t eligible_count = tl_eligible.size();
         const std::size_t split_work = eligible_count == 0 ? 0
             : (ids.size() > std::numeric_limits<std::size_t>::max() / eligible_count
                 ? std::numeric_limits<std::size_t>::max()
                 : ids.size() * eligible_count);
         if (eligible_count < 2 || split_work < kParallelSplitWork)
             return best_split_serial(
-                ids, root_size, poll_search, aborted, filtered_orders, ext_mask);
+                ids, root_size, poll_search, aborted, filtered_orders, ext_mask, precomputed_stats);
 
         if (aborted) *aborted = false;
         if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
             if (aborted) *aborted = true;
             return {};
         }
-        std::vector<int> parent_counts;
-        fill_counts(ids, parent_counts);
-        if (ids.size() < 2 || (!regression_
-            && parent_counts[majority(parent_counts)] == static_cast<int>(ids.size())))
-            return {};
-        std::vector<std::uint8_t> included;
-        if (!filtered_orders) {
-            included.assign(n_samples_, 0);
-            for (const std::int32_t id : ids) included[id] = 1;
-        }
-        std::vector<std::size_t> eligible;
-        eligible.reserve(eligible_count);
-        for (std::size_t feature = 0; feature < n_features_; ++feature) {
-            const auto& order = filtered_orders
-                ? (*filtered_orders)[feature] : (*order_)[feature];
-            if (feature_is_eligible(order, feature)) eligible.push_back(feature);
-        }
+        if (ids.size() < 2) return {};
+        thread_local std::vector<int> tl_parent;
+        const std::vector<int>* parent_counts_ptr = &tl_parent;
         std::pair<long double, long double> reg_stats{0.0L, 0.0L};
         const std::pair<long double, long double>* reg_ptr = nullptr;
-        if (regression_) {
+        if (precomputed_stats) {
+            if (regression_) {
+                reg_stats = {precomputed_stats->reg_origin, precomputed_stats->reg_total};
+                reg_ptr = &reg_stats;
+                tl_parent.clear();
+            } else {
+                parent_counts_ptr = &precomputed_stats->counts;
+            }
+        } else if (regression_) {
             const double* targets = targets_.data();
             const long double origin = targets[ids[0]];
             long double total = 0.0L;
@@ -1448,30 +2169,50 @@ private:
             if (!varying) return {};
             reg_stats = {origin, total};
             reg_ptr = &reg_stats;
+            tl_parent.clear();
+        } else {
+            fill_counts(ids, tl_parent);
+            if (tl_parent[majority(tl_parent)] == static_cast<int>(ids.size()))
+                return {};
+        }
+        const auto& parent_counts = *parent_counts_ptr;
+
+        thread_local std::vector<std::uint8_t> tl_included;
+        if (!filtered_orders) {
+            if (tl_included.size() != n_samples_) tl_included.assign(n_samples_, 0);
+            std::uint8_t* inc = tl_included.data();
+            for (const std::int32_t id : ids) inc[id] = 1;
         }
         const double parent_impurity = regression_ ? 0.0 : gini(parent_counts, ids.size());
         const std::int64_t parent_sq = regression_ ? 0 : sum_squares(parent_counts);
-        const std::uint8_t* mask = filtered_orders ? ext_mask : included.data();
+        const std::uint8_t* mask = filtered_orders ? ext_mask : tl_included.data();
         std::atomic<bool> cancelled{false};
-        std::vector<Split> results(n_features_);
+        thread_local std::vector<Split> tl_results;
+        tl_results.resize(eligible_count);
+        const std::size_t* const eligible_ptr = tl_eligible.data();
+        Split* const results_ptr = tl_results.data();
         auto evaluate = [&](std::size_t index) {
-            const std::size_t feature = eligible[index];
+            const std::size_t feature = eligible_ptr[index];
             const auto& order = filtered_orders
                 ? (*filtered_orders)[feature] : (*order_)[feature];
-            results[feature] = best_split_for_feature(
+            results_ptr[index] = best_split_for_feature(
                 order.data(), order.size(), ids.size(), root_size, parent_counts, parent_sq,
                 parent_impurity, feature, mask, poll_search, cancelled, reg_ptr);
         };
         worker_runtime_->parallel_for(
-            eligible.size(), evaluate,
+            eligible_count, evaluate,
             std::max<std::size_t>(1, split_work / (kParallelSplitWork / 2)));
+        if (!filtered_orders) {
+            std::uint8_t* inc = tl_included.data();
+            for (const std::int32_t id : ids) inc[id] = 0;
+        }
         if (cancelled.load(std::memory_order_relaxed)) {
             if (aborted) *aborted = true;
             return {};
         }
         Split best;
-        for (std::size_t feature = 0; feature < n_features_; ++feature)
-            if (results[feature].improvement > best.improvement) best = results[feature];
+        for (std::size_t index = 0; index < eligible_count; ++index)
+            if (results_ptr[index].improvement > best.improvement) best = results_ptr[index];
         return best;
     }
 
@@ -1691,31 +2432,81 @@ private:
     std::optional<Shape> make_shape(std::shared_ptr<const FeatureContext> context,
                                     std::vector<std::uint8_t> split,
                                     std::vector<int> change_points) {
-        Shape shape{std::move(context), std::move(split), std::move(change_points),
-                    SideSummary{0, std::vector<int>(n_classes_), 0.0},
-                    SideSummary{0, std::vector<int>(n_classes_), 0.0}};
+        Shape shape{std::move(context), std::move(split), std::move(change_points), {}, {}};
         if (regression_) {
             SquaredError left, right;
             const auto& bin_stats = shape.context->bin_stats;
             for (std::size_t bin = 0; bin < shape.split.size(); ++bin) {
                 (shape.split[bin] ? left : right).merge(bin_stats[bin]);
             }
-            shape.left = {left.size, {}, left.squared_error(), left.mean()};
-            shape.right = {right.size, {}, right.squared_error(), right.mean()};
+            shape.left = {left.size, left.squared_error(), left.mean()};
+            shape.right = {right.size, right.squared_error(), right.mean()};
             return shape;
         }
-        for (std::size_t bin = 0; bin < shape.split.size(); ++bin) {
-            SideSummary& side = shape.split[bin] ? shape.left : shape.right;
-            side.size += shape.context->bin_sizes[bin];
-            for (std::size_t label = 0; label < n_classes_; ++label)
-                side.counts[label] += shape.context->bin_counts[bin][label];
-        }
-        for (SideSummary* side : {&shape.left, &shape.right}) {
-            if (side->size) {
-                const auto label = majority(side->counts);
-                side->prediction = label;
-                side->leaf_error = side->size - side->counts[label];
+        const std::size_t C = n_classes_;
+        const int* bin_counts = shape.context->bin_counts.data();
+        const std::size_t* bin_sizes = shape.context->bin_sizes.data();
+        if (C == 2) {
+            std::size_t l_size = 0, r_size = 0;
+            int l1 = 0, r1 = 0;
+            for (std::size_t bin = 0; bin < shape.split.size(); ++bin) {
+                const int c1 = bin_counts[bin * 2 + 1];
+                if (shape.split[bin]) {
+                    l_size += bin_sizes[bin];
+                    l1 += c1;
+                } else {
+                    r_size += bin_sizes[bin];
+                    r1 += c1;
+                }
             }
+            shape.left.size = l_size;
+            if (l_size) {
+                const int l0 = static_cast<int>(l_size) - l1;
+                if (l1 > l0) {
+                    shape.left.prediction = 1.0;
+                    shape.left.leaf_error = static_cast<double>(l0);
+                } else {
+                    shape.left.prediction = 0.0;
+                    shape.left.leaf_error = static_cast<double>(l1);
+                }
+            }
+            shape.right.size = r_size;
+            if (r_size) {
+                const int r0 = static_cast<int>(r_size) - r1;
+                if (r1 > r0) {
+                    shape.right.prediction = 1.0;
+                    shape.right.leaf_error = static_cast<double>(r0);
+                } else {
+                    shape.right.prediction = 0.0;
+                    shape.right.leaf_error = static_cast<double>(r1);
+                }
+            }
+            return shape;
+        }
+        thread_local std::vector<int> tl_left_counts, tl_right_counts;
+        tl_left_counts.assign(C, 0);
+        tl_right_counts.assign(C, 0);
+        int* lc = tl_left_counts.data();
+        int* rc = tl_right_counts.data();
+        for (std::size_t bin = 0; bin < shape.split.size(); ++bin) {
+            const int* bc = bin_counts + bin * C;
+            if (shape.split[bin]) {
+                shape.left.size += bin_sizes[bin];
+                for (std::size_t label = 0; label < C; ++label) lc[label] += bc[label];
+            } else {
+                shape.right.size += bin_sizes[bin];
+                for (std::size_t label = 0; label < C; ++label) rc[label] += bc[label];
+            }
+        }
+        if (shape.left.size) {
+            const auto label = majority(tl_left_counts);
+            shape.left.prediction = static_cast<double>(label);
+            shape.left.leaf_error = static_cast<double>(shape.left.size - tl_left_counts[label]);
+        }
+        if (shape.right.size) {
+            const auto label = majority(tl_right_counts);
+            shape.right.prediction = static_cast<double>(label);
+            shape.right.leaf_error = static_cast<double>(shape.right.size - tl_right_counts[label]);
         }
         return shape;
     }
@@ -1737,21 +2528,110 @@ private:
         return {std::move(left), std::move(right)};
     }
 
-    Tree deterministic_cart(const std::vector<std::int32_t>& ids, int depth) {
-        Tree best = leaf(ids, counts(ids));
-        if (depth == 0) return best;
-        const Split split = best_split(ids, static_cast<double>(ids.size()));
+    Tree leaf_from_stats(const NodeStats& st) const {
+        Tree result;
+        result.sample_count = st.sample_count;
+        result.prediction = st.leaf_prediction;
+        result.cost = st.leaf_cost;
+        return result;
+    }
+
+    Tree deterministic_cart_node(RolloutWorkBuf& wb, std::size_t level_idx,
+                                 const std::int32_t* ids, std::size_t m,
+                                 std::size_t live_count, int depth) {
+        const std::size_t next = level_idx + 1;
+        wb.ensure_depth(next);
+        const NodeStats& st = wb.stats[level_idx];
+        Tree best = leaf_from_stats(st);
+        if (depth == 0 || st.leaf_cost == 0.0) return best;
+        const Split split = best_split_flat(
+            wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+            live_count, m, static_cast<double>(m), st, false, nullptr);
         if (!split_admitted(split)) return best;
-        auto [left_ids, right_ids] = partition(ids, split);
+
+        std::size_t nl = 0, nr = 0;
+        partition_rollout(wb, next, ids, m, split, wb.stats[level_idx], nl, nr,
+                          wb.stats[next].counts, wb.right_counts[next], false);
+        const std::int32_t* l_ids = wb.left_ids[next].data();
+        const std::int32_t* r_ids = wb.right_ids[next].data();
+
+        Tree left_tree;
+        if (regression_) compute_node_stats(l_ids, nl, wb.stats[next]);
+        else finalize_classification_stats(wb.stats[next], nl);
+        if (depth - 1 > 0 && wb.stats[next].leaf_cost > 0.0) {
+            const std::size_t child_live = materialize_from_flat(
+                wb, wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+                live_count, m, l_ids, nl, next, false, nullptr);
+            left_tree = deterministic_cart_node(wb, next, l_ids, nl, child_live, depth - 1);
+        } else {
+            left_tree = leaf_from_stats(wb.stats[next]);
+        }
+
+        Tree right_tree;
+        if (regression_) {
+            compute_node_stats(r_ids, nr, wb.stats[next]);
+        } else {
+            wb.stats[next].counts = wb.right_counts[next];
+            finalize_classification_stats(wb.stats[next], nr);
+        }
+        if (depth - 1 > 0 && wb.stats[next].leaf_cost > 0.0) {
+            const std::size_t child_live = materialize_from_flat(
+                wb, wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+                live_count, m, r_ids, nr, next, false, nullptr);
+            right_tree = deterministic_cart_node(wb, next, r_ids, nr, child_live, depth - 1);
+        } else {
+            right_tree = leaf_from_stats(wb.stats[next]);
+        }
+
         Tree action;
         action.prediction = best.prediction;
         action.feature = split.feature;
         action.thresholds = {split.threshold};
         action.split = {1, 0};
-        action.children = {deterministic_cart(left_ids, depth - 1), deterministic_cart(right_ids, depth - 1)};
-        action.sample_count = ids.size();
+        action.children = {std::move(left_tree), std::move(right_tree)};
+        action.sample_count = m;
         action.cost = lambda_ + (action.children[0].cost + action.children[1].cost);
         return action.cost < best.cost ? action : best;
+    }
+
+    Tree deterministic_cart(const std::vector<std::int32_t>& ids, int depth) {
+        thread_local RolloutWorkBuf wb;
+        wb.ensure_depth(0);
+        compute_node_stats(ids.data(), ids.size(), wb.stats[0]);
+        Tree best = leaf_from_stats(wb.stats[0]);
+        if (depth == 0 || wb.stats[0].leaf_cost == 0.0) return best;
+        if (depth == 1) {
+            const Split split = best_split(
+                ids, static_cast<double>(ids.size()), false, nullptr, nullptr, nullptr,
+                &wb.stats[0]);
+            if (!split_admitted(split)) return best;
+            wb.ensure_depth(1);
+            std::size_t nl = 0, nr = 0;
+            partition_rollout(wb, 1, ids.data(), ids.size(), split, wb.stats[0], nl, nr,
+                              wb.stats[1].counts, wb.right_counts[1], false);
+            if (regression_) compute_node_stats(wb.left_ids[1].data(), nl, wb.stats[1]);
+            else finalize_classification_stats(wb.stats[1], nl);
+            Tree left_tree = leaf_from_stats(wb.stats[1]);
+            if (regression_) {
+                compute_node_stats(wb.right_ids[1].data(), nr, wb.stats[1]);
+            } else {
+                wb.stats[1].counts = wb.right_counts[1];
+                finalize_classification_stats(wb.stats[1], nr);
+            }
+            Tree right_tree = leaf_from_stats(wb.stats[1]);
+            Tree action;
+            action.prediction = best.prediction;
+            action.feature = split.feature;
+            action.thresholds = {split.threshold};
+            action.split = {1, 0};
+            action.children = {std::move(left_tree), std::move(right_tree)};
+            action.sample_count = ids.size();
+            action.cost = lambda_ + (action.children[0].cost + action.children[1].cost);
+            return action.cost < best.cost ? action : best;
+        }
+        const std::size_t live_count = materialize_from_orders(
+            wb, *order_, ids.data(), ids.size(), 0, false, nullptr);
+        return deterministic_cart_node(wb, 0, ids.data(), ids.size(), live_count, depth);
     }
 
     std::vector<std::shared_ptr<const FeatureContext>> cart_candidates(
@@ -1793,6 +2673,12 @@ private:
             }
         }
         std::vector<std::shared_ptr<const FeatureContext>> result;
+        result.reserve(building.size());
+        const std::size_t m = root.size();
+        const std::int32_t* root_ptr = root.data();
+        const std::size_t C = n_classes_;
+
+        bool need_position = false;
         for (auto& context : building) {
             std::sort(context->thresholds.begin(), context->thresholds.end());
             context->thresholds.erase(
@@ -1800,24 +2686,119 @@ private:
                 context->thresholds.end());
             context->parent_ids = root_view;
             if (retain_local_orders) context->orders = local_orders;
-            const std::size_t n_bins = context->thresholds.size() + 1;
-            context->bins.reserve(root.size());
-            context->bin_sizes.assign(n_bins, 0);
-            if (regression_) context->bin_stats.assign(n_bins, SquaredError{});
-            else context->bin_counts.assign(n_bins, std::vector<int>(n_classes_));
             const auto feature = static_cast<std::size_t>(context->feature);
-            if (local_orders && (*local_orders)[feature].size() == root.size()) {
+            if (context->thresholds.size() > 1 && local_orders
+                && (*local_orders)[feature].size() == m) {
+                need_position = true;
+            }
+        }
+        thread_local std::vector<std::uint32_t> position;
+        const std::uint32_t* pos_ptr = nullptr;
+        if (need_position) {
+            if (position.size() != n_samples_) position.assign(n_samples_, 0);
+            std::uint32_t* pos = position.data();
+            for (std::size_t index = 0; index < m; ++index)
+                pos[root_ptr[index]] = static_cast<std::uint32_t>(index);
+            pos_ptr = pos;
+        }
+
+        auto populate_context = [&](FeatureContext& ctx, std::atomic<bool>* cancelled) -> bool {
+            const std::size_t k = ctx.thresholds.size();
+            const std::size_t n_bins = k + 1;
+            ctx.bin_sizes.assign(n_bins, 0);
+            if (regression_) ctx.bin_stats.assign(n_bins, SquaredError{});
+            else ctx.bin_counts.assign(n_bins * C, 0);
+            const auto feature = static_cast<std::size_t>(ctx.feature);
+            const double* column = col_ptr(feature);
+
+            if (k == 1) {
+                // Fast sequential linear scan over root for 1-threshold features:
+                // avoids position[] scatter and random writes to ctx.bins.
+                const double t0 = ctx.thresholds[0];
+                ctx.bins.resize(m);
+                std::uint32_t* bins = ctx.bins.data();
+                if (regression_) {
+                    const double* targets = targets_.data();
+                    std::size_t b0 = 0, b1 = 0;
+                    double origin0 = 0.0, origin1 = 0.0;
+                    long double sum0 = 0.0L, sum1 = 0.0L;
+                    for (std::size_t i = 0; i < m; ++i) {
+                        const std::int32_t id = root_ptr[i];
+                        const std::uint32_t bin = column[id] > t0 ? 1U : 0U;
+                        bins[i] = bin;
+                        const double val = targets[id];
+                        if (__builtin_expect((b0 == 0 && !bin) || (b1 == 0 && bin), 0)) {
+                            if (!bin) origin0 = val;
+                            else origin1 = val;
+                        }
+                        sum0 += bin ? 0.0L : (val - origin0);
+                        sum1 += bin ? (val - origin1) : 0.0L;
+                        b0 += (bin ^ 1U);
+                        b1 += bin;
+                    }
+                    ctx.bin_sizes[0] = b0;
+                    ctx.bin_sizes[1] = b1;
+                    const long double mean0 = b0 ? sum0 / static_cast<long double>(b0) : 0.0L;
+                    const long double mean1 = b1 ? sum1 / static_cast<long double>(b1) : 0.0L;
+                    long double loss0 = 0.0L, loss1 = 0.0L;
+                    for (std::size_t i = 0; i < m; ++i) {
+                        const std::uint32_t bin = bins[i];
+                        const double val = targets[root_ptr[i]];
+                        const long double d0 = (val - origin0) - mean0;
+                        const long double d1 = (val - origin1) - mean1;
+                        loss0 += bin ? 0.0L : (d0 * d0);
+                        loss1 += bin ? (d1 * d1) : 0.0L;
+                    }
+                    if (b0) ctx.bin_stats[0] = {b0, origin0, mean0, loss0};
+                    if (b1) ctx.bin_stats[1] = {b1, origin1, mean1, loss1};
+                } else if (C == 2) {
+                    const std::int32_t* y = y_.data();
+                    std::size_t b0 = 0;
+                    int c0_1 = 0, c1_1 = 0;
+                    for (std::size_t i = 0; i < m; ++i) {
+                        const std::int32_t id = root_ptr[i];
+                        const std::uint32_t bin = column[id] > t0 ? 1U : 0U;
+                        bins[i] = bin;
+                        const int yi = y[id];
+                        b0 += (bin ^ 1U);
+                        c0_1 += bin ? 0 : yi;
+                        c1_1 += bin ? yi : 0;
+                    }
+                    const std::size_t b1 = m - b0;
+                    ctx.bin_sizes[0] = b0;
+                    ctx.bin_sizes[1] = b1;
+                    int* bc = ctx.bin_counts.data();
+                    bc[0] = static_cast<int>(b0) - c0_1;
+                    bc[1] = c0_1;
+                    bc[2] = static_cast<int>(b1) - c1_1;
+                    bc[3] = c1_1;
+                } else {
+                    const std::int32_t* y = y_.data();
+                    int* bc = ctx.bin_counts.data();
+                    std::size_t b0 = 0;
+                    for (std::size_t i = 0; i < m; ++i) {
+                        const std::int32_t id = root_ptr[i];
+                        const std::uint32_t bin = column[id] > t0 ? 1U : 0U;
+                        bins[i] = bin;
+                        b0 += (bin ^ 1U);
+                        ++bc[bin * C + static_cast<std::size_t>(y[id])];
+                    }
+                    ctx.bin_sizes[0] = b0;
+                    ctx.bin_sizes[1] = m - b0;
+                }
+                if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
+                    if (cancelled) cancelled->store(true, std::memory_order_relaxed);
+                    return false;
+                }
+                return true;
+            }
+            if (pos_ptr && local_orders && (*local_orders)[feature].size() == m) {
                 // Walk the feature's sorted local order with a moving threshold cursor;
                 // bin = number of thresholds strictly below the value (= lower_bound index).
-                thread_local std::vector<std::uint32_t> position;
-                if (position.size() != n_samples_) position.assign(n_samples_, 0);
-                for (std::size_t index = 0; index < root.size(); ++index)
-                    position[root[index]] = static_cast<std::uint32_t>(index);
-                context->bins.resize(root.size());
-                const auto& thresholds = context->thresholds;
-                const auto& order = (*local_orders)[feature];
-                const double* column = col_ptr(feature);
-                const std::size_t m = order.size();
+                ctx.bins.resize(m);
+                std::uint32_t* bins = ctx.bins.data();
+                const auto& thresholds = ctx.thresholds;
+                const std::int32_t* order = (*local_orders)[feature].data();
                 std::size_t idx = 0;
                 for (std::size_t bin = 0; bin < n_bins && idx < m; ++bin) {
                     const double upper = bin < thresholds.size()
@@ -1825,55 +2806,80 @@ private:
                     const std::size_t start = idx;
                     const auto bin_u32 = static_cast<std::uint32_t>(bin);
                     if (regression_) {
+                        const double* targets = targets_.data();
                         while (idx < m && column[static_cast<std::size_t>(order[idx])] <= upper) {
-                            context->bins[position[order[idx]]] = bin_u32;
+                            bins[pos_ptr[order[idx]]] = bin_u32;
                             ++idx;
                         }
                         const std::size_t count = idx - start;
-                        context->bin_sizes[bin] = count;
+                        ctx.bin_sizes[bin] = count;
                         if (count > 0) {
-                            const double origin = targets_[order[start]];
+                            const double origin = targets[order[start]];
                             long double sum_offset = 0.0;
-                            for (std::size_t k = start; k < idx; ++k)
-                                sum_offset += targets_[order[k]] - origin;
+                            for (std::size_t j = start; j < idx; ++j)
+                                sum_offset += targets[order[j]] - origin;
                             const long double mean_offset =
                                 sum_offset / static_cast<long double>(count);
                             long double loss = 0.0;
-                            for (std::size_t k = start; k < idx; ++k) {
-                                const long double d = (targets_[order[k]] - origin) - mean_offset;
+                            for (std::size_t j = start; j < idx; ++j) {
+                                const long double d = (targets[order[j]] - origin) - mean_offset;
                                 loss += d * d;
                             }
-                            context->bin_stats[bin] = {count, origin, mean_offset, loss};
+                            ctx.bin_stats[bin] = {count, origin, mean_offset, loss};
                         }
                     } else {
-                        auto& counts = context->bin_counts[bin];
+                        const std::int32_t* y = y_.data();
+                        int* counts = ctx.bin_counts.data() + bin * C;
                         while (idx < m && column[static_cast<std::size_t>(order[idx])] <= upper) {
                             const auto id = order[idx++];
-                            context->bins[position[id]] = bin_u32;
-                            ++counts[static_cast<std::size_t>(y_[id])];
+                            bins[pos_ptr[id]] = bin_u32;
+                            ++counts[static_cast<std::size_t>(y[id])];
                         }
-                        context->bin_sizes[bin] = idx - start;
+                        ctx.bin_sizes[bin] = idx - start;
                     }
                 }
                 if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
-                    if (aborted) *aborted = true;
-                    return {};
+                    if (cancelled) cancelled->store(true, std::memory_order_relaxed);
+                    return false;
                 }
-                result.push_back(std::move(context));
-                continue;
+                return true;
             }
+            ctx.bins.reserve(m);
             std::size_t work = 0;
             for (const auto id : root) {
                 if (poll_search && (++work & 255U) == 0
                     && (deadline_expired() || memory_limit_exceeded())) {
-                    if (aborted) *aborted = true;
-                    return {};
+                    if (cancelled) cancelled->store(true, std::memory_order_relaxed);
+                    return false;
                 }
-                const auto bin = bin_for(id, *context);
-                context->bins.push_back(static_cast<std::uint32_t>(bin));
-                ++context->bin_sizes[bin];
-                if (regression_) context->bin_stats[bin].add(targets_[id]);
-                else ++context->bin_counts[bin][static_cast<std::size_t>(y_[id])];
+                const auto bin = bin_for(id, ctx);
+                ctx.bins.push_back(static_cast<std::uint32_t>(bin));
+                ++ctx.bin_sizes[bin];
+                if (regression_) ctx.bin_stats[bin].add(targets_[id]);
+                else ++ctx.bin_counts[bin * C + static_cast<std::size_t>(y_[id])];
+            }
+            return true;
+        };
+
+        if (worker_runtime_ && worker_runtime_->parallel() && building.size() >= 2
+            && building.size() * m >= kParallelFeatureWork) {
+            std::atomic<bool> cancelled{false};
+            worker_runtime_->parallel_for(building.size(), [&](std::size_t idx) {
+                if (cancelled.load(std::memory_order_relaxed)) return;
+                populate_context(*building[idx], &cancelled);
+            }, std::max<std::size_t>(1, (building.size() * m) / (kParallelFeatureWork / 2)));
+            if (cancelled.load(std::memory_order_relaxed)) {
+                if (aborted) *aborted = true;
+                return {};
+            }
+            for (auto& context : building) result.push_back(std::move(context));
+            return result;
+        }
+
+        for (auto& context : building) {
+            if (!populate_context(*context, nullptr)) {
+                if (aborted) *aborted = true;
+                return {};
             }
             result.push_back(std::move(context));
         }
@@ -1887,7 +2893,9 @@ private:
     Split best_split_arena(const std::int32_t* rows, std::size_t m, const std::int32_t* ord,
                            std::size_t stride, const std::vector<std::uint8_t>& dead,
                            double root_size, bool poll_search, bool* aborted,
-                           std::uint64_t* live_mask_io = nullptr) {
+                           std::uint64_t* live_mask_io = nullptr,
+                           const std::vector<int>* precomputed_counts = nullptr,
+                           const std::pair<long double, long double>* precomputed_reg = nullptr) {
         if (aborted) *aborted = false;
         if (m < 2) return {};
         if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
@@ -1900,40 +2908,46 @@ private:
         thread_local std::vector<int> tl_parent, tl_left, tl_right;
         thread_local std::vector<Split> tl_results;
         auto& eligible = tl_eligible;
-        auto& parent_counts = tl_parent;
         auto& left_counts = tl_left;
         auto& right_counts = tl_right;
         auto& results = tl_results;
         std::pair<long double, long double> reg_stats{0.0L, 0.0L};
         const std::pair<long double, long double>* reg_ptr = nullptr;
         if (regression_) {
-            const double* targets = targets_.data();
-            const long double origin = targets[rows[0]];
-            long double total = 0.0L;
-            bool varying = false;
-            for (std::size_t index = 1; index < m; ++index) {
-                const double val = targets[rows[index]];
-                varying |= (val != origin);
-                total += val - origin;
+            if (precomputed_reg) {
+                reg_ptr = precomputed_reg;
+            } else {
+                const double* targets = targets_.data();
+                const long double origin = targets[rows[0]];
+                long double total = 0.0L;
+                bool varying = false;
+                for (std::size_t index = 1; index < m; ++index) {
+                    const double val = targets[rows[index]];
+                    varying |= (val != origin);
+                    total += val - origin;
+                }
+                if (!varying) return {};
+                reg_stats = {origin, total};
+                reg_ptr = &reg_stats;
             }
-            if (!varying) return {};
-            reg_stats = {origin, total};
-            reg_ptr = &reg_stats;
-        } else if (n_classes_ == 2) {
-            parent_counts.resize(2);
-            const std::int32_t* y = y_.data();
-            int c1 = 0;
-            for (std::size_t index = 0; index < m; ++index) c1 += y[rows[index]];
-            if (c1 == 0 || c1 == static_cast<int>(m)) return {};
-            parent_counts[0] = static_cast<int>(m) - c1;
-            parent_counts[1] = c1;
-        } else {
-            parent_counts.assign(n_classes_, 0);
-            const std::int32_t* y = y_.data();
-            for (std::size_t index = 0; index < m; ++index)
-                ++parent_counts[static_cast<std::size_t>(y[rows[index]])];
-            if (parent_counts[majority(parent_counts)] == static_cast<int>(m)) return {};
+        } else if (!precomputed_counts) {
+            if (n_classes_ == 2) {
+                tl_parent.resize(2);
+                const std::int32_t* y = y_.data();
+                int c1 = 0;
+                for (std::size_t index = 0; index < m; ++index) c1 += y[rows[index]];
+                if (c1 == 0 || c1 == static_cast<int>(m)) return {};
+                tl_parent[0] = static_cast<int>(m) - c1;
+                tl_parent[1] = c1;
+            } else {
+                tl_parent.assign(n_classes_, 0);
+                const std::int32_t* y = y_.data();
+                for (std::size_t index = 0; index < m; ++index)
+                    ++tl_parent[static_cast<std::size_t>(y[rows[index]])];
+                if (tl_parent[majority(tl_parent)] == static_cast<int>(m)) return {};
+            }
         }
+        const std::vector<int>& parent_counts = precomputed_counts ? *precomputed_counts : tl_parent;
 
         const double parent_impurity = regression_ ? 0.0 : gini(parent_counts, m);
         const std::int64_t parent_sq = regression_ ? 0 : sum_squares(parent_counts);
@@ -1965,11 +2979,11 @@ private:
             }
             if (eligible.size() >= 2 && m * eligible.size() >= kParallelSplitWork) {
                 std::atomic<bool> cancelled{false};
-                results.assign(n_features_, Split{});
+                results.resize(eligible.size());
                 const std::size_t split_work = m * eligible.size();
                 worker_runtime_->parallel_for(eligible.size(), [&](std::size_t index) {
                     const std::size_t feature = eligible[index];
-                    results[feature] = best_split_for_feature(
+                    results[index] = best_split_for_feature(
                         ord + feature * stride, m, m, root_size, parent_counts, parent_sq,
                         parent_impurity, feature, nullptr, poll_search, cancelled, reg_ptr);
                 }, std::max<std::size_t>(1, split_work / (kParallelSplitWork / 2)));
@@ -1978,8 +2992,8 @@ private:
                     return {};
                 }
                 Split best;
-                for (std::size_t feature = 0; feature < n_features_; ++feature)
-                    if (results[feature].improvement > best.improvement) best = results[feature];
+                for (std::size_t index = 0; index < eligible.size(); ++index)
+                    if (results[index].improvement > best.improvement) best = results[index];
                 return best;
             }
         }
@@ -2071,6 +3085,7 @@ private:
             return left.best.threshold > right.best.threshold;
         };
         std::vector<ANode> pending;
+        pending.reserve(static_cast<std::size_t>(candidate_count) + 1);
         bool split_aborted = false;
         ANode initial;
         initial.end = static_cast<std::uint32_t>(n);
@@ -2090,6 +3105,7 @@ private:
 
         thread_local std::vector<std::uint8_t> dead, side;
         thread_local std::vector<std::int32_t> arena_ids, arena_ord, scratch;
+        thread_local std::vector<int> tl_child_counts[2];
         bool arena_ready = false;
         std::int32_t* aid = nullptr;
         std::int32_t* aord = nullptr;
@@ -2098,6 +3114,7 @@ private:
         std::uint64_t root_live_mask = 0;
 
         std::vector<Split> selected;
+        selected.reserve(static_cast<std::size_t>(candidate_count));
         int leaves = 1;
         while (!pending.empty() && leaves < candidate_count + 1) {
             if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
@@ -2140,12 +3157,83 @@ private:
             const double threshold = node.best.threshold;
             const double* split_col = col_ptr(split_feature);
             std::size_t n_left = 0;
-            for (std::size_t index = 0; index < m; ++index) {
-                const std::int32_t id = node_rows[index];
-                const std::uint8_t goes_left = split_col[id] <= threshold;
-                sd[id] = goes_left;
-                n_left += goes_left;
+            bool child_splittable[2] = {false, false};
+            std::pair<long double, long double> child_reg[2] = {{0.0L, 0.0L}, {0.0L, 0.0L}};
+            if (regression_) {
+                const double* targets = targets_.data();
+                double l_origin = 0.0, r_origin = 0.0;
+                long double l_total = 0.0L, r_total = 0.0L;
+                bool l_varying = false, r_varying = false;
+                std::size_t n_right = 0;
+                for (std::size_t index = 0; index < m; ++index) {
+                    const std::int32_t id = node_rows[index];
+                    const std::uint8_t g = split_col[id] <= threshold;
+                    sd[id] = g;
+                    const double val = targets[id];
+                    if (__builtin_expect((n_left == 0 && g) || (n_right == 0 && !g), 0)) {
+                        if (g) l_origin = val;
+                        else r_origin = val;
+                    }
+                    l_varying |= (g && val != l_origin);
+                    r_varying |= (!g && val != r_origin);
+                    l_total += g ? (val - l_origin) : 0.0L;
+                    r_total += g ? 0.0L : (val - r_origin);
+                    n_left += g;
+                    n_right += (g ^ 1U);
+                }
+                child_splittable[0] = (n_left >= 2 && l_varying);
+                child_splittable[1] = (n_right >= 2 && r_varying);
+                child_reg[0] = {l_origin, l_total};
+                child_reg[1] = {r_origin, r_total};
+            } else if (n_classes_ == 2) {
+                const std::int32_t* y = y_.data();
+                int l1 = 0, r1 = 0;
+                for (std::size_t index = 0; index < m; ++index) {
+                    const std::int32_t id = node_rows[index];
+                    const std::uint8_t goes_left = split_col[id] <= threshold;
+                    sd[id] = goes_left;
+                    n_left += goes_left;
+                    const int yi = y[id];
+                    l1 += goes_left ? yi : 0;
+                    r1 += goes_left ? 0 : yi;
+                }
+                const std::size_t n_right = m - n_left;
+                child_splittable[0] = (n_left >= 2 && l1 > 0 && l1 < static_cast<int>(n_left));
+                child_splittable[1] = (n_right >= 2 && r1 > 0 && r1 < static_cast<int>(n_right));
+                if (child_splittable[0]) {
+                    tl_child_counts[0].resize(2);
+                    tl_child_counts[0][0] = static_cast<int>(n_left) - l1;
+                    tl_child_counts[0][1] = l1;
+                }
+                if (child_splittable[1]) {
+                    tl_child_counts[1].resize(2);
+                    tl_child_counts[1][0] = static_cast<int>(n_right) - r1;
+                    tl_child_counts[1][1] = r1;
+                }
+            } else {
+                const std::int32_t* y = y_.data();
+                tl_child_counts[0].assign(n_classes_, 0);
+                tl_child_counts[1].assign(n_classes_, 0);
+                int* lc = tl_child_counts[0].data();
+                int* rc = tl_child_counts[1].data();
+                for (std::size_t index = 0; index < m; ++index) {
+                    const std::int32_t id = node_rows[index];
+                    const std::uint8_t goes_left = split_col[id] <= threshold;
+                    sd[id] = goes_left;
+                    n_left += goes_left;
+                    ++(goes_left ? lc : rc)[static_cast<std::size_t>(y[id])];
+                }
+                const std::size_t n_right = m - n_left;
+                child_splittable[0] = (n_left >= 2
+                    && tl_child_counts[0][majority(tl_child_counts[0])] < static_cast<int>(n_left));
+                child_splittable[1] = (n_right >= 2
+                    && tl_child_counts[1][majority(tl_child_counts[1])] < static_cast<int>(n_right));
             }
+            if (!child_splittable[0] && !child_splittable[1]) continue;
+
+            const int partition_mode = (child_splittable[0] && child_splittable[1]) ? 0
+                : (child_splittable[0] && n_left < m ? 1
+                : (child_splittable[1] && n_left > 0 ? 2 : 0));
             auto stable_split = [&](const std::int32_t* src, std::int32_t* dst) {
                 std::int32_t* lp = dst;
                 std::int32_t* rp = tmp;
@@ -2159,7 +3247,26 @@ private:
                 }
                 std::copy(tmp, rp, lp);
             };
-            stable_split(node_rows, aid + node.begin);
+            auto partition_list = [&](const std::int32_t* src, std::int32_t* dst) {
+                if (partition_mode == 1) {
+                    std::int32_t* lp = dst;
+                    for (std::size_t index = 0; index < m; ++index) {
+                        const std::int32_t id = src[index];
+                        *lp = id;
+                        lp += sd[id];
+                    }
+                } else if (partition_mode == 2) {
+                    std::int32_t* rp = dst + m - 1;
+                    for (std::size_t index = m; index-- > 0; ) {
+                        const std::int32_t id = src[index];
+                        *rp = id;
+                        rp -= (sd[id] ^ 1U);
+                    }
+                } else {
+                    stable_split(src, dst);
+                }
+            };
+            partition_list(node_rows, aid + node.begin);
             const std::uint64_t node_mask = node.is_root ? root_live_mask : node.live_mask;
             const std::size_t active_f = use_mask
                 ? static_cast<std::size_t>(std::popcount(node_mask)) : F;
@@ -2169,9 +3276,10 @@ private:
                 const bool in_place = !node.is_root;
                 const std::uint32_t begin = node.begin;
                 const auto& dead_ref = dead;
-                worker_runtime_->parallel_for(F, [this, &dead_ref, &lo, aord, sd, n, m, begin,
-                                                  in_place, use_mask, node_mask, split_feature,
-                                                  poll_search, &split_cancelled](std::size_t f) {
+                worker_runtime_->parallel_for(F, [this, &dead_ref, &lo, aord, sd, n, m, n_left,
+                                                  begin, in_place, use_mask, node_mask,
+                                                  split_feature, partition_mode, poll_search,
+                                                  &split_cancelled](std::size_t f) {
                     if (split_cancelled.load(std::memory_order_relaxed)) return;
                     if (use_mask) {
                         if (!(node_mask & (std::uint64_t{1} << f))) return;
@@ -2179,8 +3287,13 @@ private:
                         return;
                     }
                     const std::int32_t* src = in_place ? aord + f * n + begin : lo[f].data();
+                    std::int32_t* dst = aord + f * n + begin;
                     if (f == split_feature) {
-                        if (!in_place) std::copy(src, src + m, aord + f * n + begin);
+                        if (!in_place) {
+                            if (partition_mode == 1) std::copy(src, src + n_left, dst);
+                            else if (partition_mode == 2) std::copy(src + n_left, src + m, dst + n_left);
+                            else std::copy(src, src + m, dst);
+                        }
                         return;
                     }
                     if (!use_mask && in_place) {
@@ -2191,20 +3304,35 @@ private:
                         split_cancelled.store(true, std::memory_order_relaxed);
                         return;
                     }
-                    thread_local std::vector<std::int32_t> tl_tmp;
-                    if (tl_tmp.size() < m + 1) tl_tmp.resize(m + 1);
-                    std::int32_t* dst = aord + f * n + begin;
-                    std::int32_t* lp = dst;
-                    std::int32_t* rp = tl_tmp.data();
-                    for (std::size_t index = 0; index < m; ++index) {
-                        const std::int32_t id = src[index];
-                        const std::uint8_t left = sd[id];
-                        *lp = id;
-                        *rp = id;
-                        lp += left;
-                        rp += (left ^ 1U);
+                    if (partition_mode == 1) {
+                        std::int32_t* lp = dst;
+                        for (std::size_t index = 0; index < m; ++index) {
+                            const std::int32_t id = src[index];
+                            *lp = id;
+                            lp += sd[id];
+                        }
+                    } else if (partition_mode == 2) {
+                        std::int32_t* rp = dst + m - 1;
+                        for (std::size_t index = m; index-- > 0; ) {
+                            const std::int32_t id = src[index];
+                            *rp = id;
+                            rp -= (sd[id] ^ 1U);
+                        }
+                    } else {
+                        thread_local std::vector<std::int32_t> tl_tmp;
+                        if (tl_tmp.size() < m + 1) tl_tmp.resize(m + 1);
+                        std::int32_t* lp = dst;
+                        std::int32_t* rp = tl_tmp.data();
+                        for (std::size_t index = 0; index < m; ++index) {
+                            const std::int32_t id = src[index];
+                            const std::uint8_t left = sd[id];
+                            *lp = id;
+                            *rp = id;
+                            lp += left;
+                            rp += (left ^ 1U);
+                        }
+                        std::copy(tl_tmp.data(), rp, lp);
                     }
-                    std::copy(tl_tmp.data(), rp, lp);
                 }, std::max<std::size_t>(1, (active_f * m) / (kParallelFeatureWork / 2)));
                 if (split_cancelled.load(std::memory_order_relaxed)) {
                     if (aborted) *aborted = true;
@@ -2216,8 +3344,13 @@ private:
                     for (std::uint64_t rem = node_mask; rem; rem &= rem - 1) {
                         const std::size_t f = static_cast<std::size_t>(std::countr_zero(rem));
                         const std::int32_t* src = node.is_root ? lo[f].data() : aord + f * n + node.begin;
+                        std::int32_t* dst = aord + f * n + node.begin;
                         if (f == split_feature) {
-                            if (node.is_root) std::copy(src, src + m, aord + f * n + node.begin);
+                            if (node.is_root) {
+                                if (partition_mode == 1) std::copy(src, src + n_left, dst);
+                                else if (partition_mode == 2) std::copy(src + n_left, src + m, dst + n_left);
+                                else std::copy(src, src + m, dst);
+                            }
                             continue;
                         }
                         work += m;
@@ -2228,14 +3361,19 @@ private:
                                 return {};
                             }
                         }
-                        stable_split(src, aord + f * n + node.begin);
+                        partition_list(src, dst);
                     }
                 } else {
                     for (std::size_t f = 0; f < F; ++f) {
                         if (dead[f]) continue;
                         const std::int32_t* src = node.is_root ? lo[f].data() : aord + f * n + node.begin;
+                        std::int32_t* dst = aord + f * n + node.begin;
                         if (f == split_feature) {
-                            if (node.is_root) std::copy(src, src + m, aord + f * n + node.begin);
+                            if (node.is_root) {
+                                if (partition_mode == 1) std::copy(src, src + n_left, dst);
+                                else if (partition_mode == 2) std::copy(src + n_left, src + m, dst + n_left);
+                                else std::copy(src, src + m, dst);
+                            }
                             continue;
                         }
                         if (!node.is_root) {
@@ -2250,21 +3388,23 @@ private:
                                 return {};
                             }
                         }
-                        stable_split(src, aord + f * n + node.begin);
+                        partition_list(src, dst);
                     }
                 }
             }
             const std::uint32_t mid = node.begin + static_cast<std::uint32_t>(n_left);
             for (int child = 0; child < 2; ++child) {
+                if (!child_splittable[child]) continue;
                 const std::uint32_t begin = child == 0 ? node.begin : mid;
                 const std::uint32_t end = child == 0 ? mid : node.end;
-                if (end - begin < 2) continue;
                 split_aborted = false;
                 std::uint64_t child_mask = node_mask;
                 const Split split = best_split_arena(
                     aid + begin, end - begin, aord + begin, n, dead,
                     static_cast<double>(n), poll_search, &split_aborted,
-                    use_mask ? &child_mask : nullptr);
+                    use_mask ? &child_mask : nullptr,
+                    regression_ ? nullptr : &tl_child_counts[child],
+                    regression_ ? &child_reg[child] : nullptr);
                 if (split_aborted) {
                     if (aborted) *aborted = true;
                     return {};
@@ -2322,9 +3462,210 @@ private:
             cache_.store_search(*node.ids, n_samples_, node.depth, node.dual, node.heuristic);
     }
 
-    KeyPtr maybe_key(const std::vector<std::int32_t>& ids) const {
+    KeyPtr maybe_key(const std::int32_t* ids, std::size_t count) const {
         if (!use_cache_) return {};
-        return std::make_shared<const DatasetKey>(cache_.make_key(ids, n_samples_));
+        return std::make_shared<const DatasetKey>(cache_.make_key(ids, count, n_samples_));
+    }
+
+    KeyPtr maybe_key(const std::vector<std::int32_t>& ids) const {
+        return maybe_key(ids.data(), ids.size());
+    }
+
+    CartRollout cart_rollout_depth1_from_flat(
+        RolloutWorkBuf& wb, std::size_t level_idx,
+        const std::int32_t* parent_flat, const std::size_t* parent_live_feats,
+        std::size_t parent_live_count, std::size_t n_parent,
+        const std::int32_t* ids, std::size_t m,
+        CartTransaction& transaction, bool require_legality, KeyPtr key) {
+        const std::size_t next = level_idx + 1;
+        wb.ensure_depth(next);
+        const double leaf_cost = wb.stats[level_idx].leaf_cost;
+        CartRollout result{leaf_cost, true, require_legality, false};
+        if (leaf_cost > 0.0) {
+            bool aborted = false;
+            const Split split = best_split_flat_masked(
+                wb, parent_flat, parent_live_feats, parent_live_count, n_parent,
+                ids, m, static_cast<double>(m), wb.stats[level_idx], true, &aborted);
+            if (aborted) {
+                transaction.aborted = true;
+                return {0.0, false, false, true};
+            }
+            if (split_admitted(split)) {
+                std::vector<std::shared_ptr<const FeatureContext>> contexts;
+                if (require_legality) {
+                    const int level = std::max(0, max_depth_ - 1);
+                    const int candidate_count = candidate_counts_[std::min(
+                        static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
+                    auto node_ids = std::make_shared<const std::vector<std::int32_t>>(ids, ids + m);
+                    contexts = cart_candidates(
+                        std::move(node_ids), candidate_count, true, &aborted, &split, {}, false);
+                    if (aborted) {
+                        transaction.aborted = true;
+                        return {0.0, false, false, true};
+                    }
+                }
+                std::size_t nl = 0, nr = 0;
+                if (!partition_rollout(wb, next, ids, m, split, wb.stats[level_idx], nl, nr,
+                                       wb.stats[next].counts, wb.right_counts[next], true)) {
+                    transaction.aborted = true;
+                    return {0.0, false, false, true};
+                }
+                auto run_leaf_child = [&](const std::int32_t* child_ids, std::size_t child_m,
+                                          bool is_right) -> CartRollout {
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        transaction.aborted = true;
+                        return {0.0, false, false, true};
+                    }
+                    KeyPtr child_key = maybe_key(child_ids, child_m);
+                    if (use_cache_) {
+                        if (const auto cached = cart_cache_lookup_key(
+                                *child_key, child_m, 0, &transaction)) {
+                            ++transaction.hybrid_rollouts;
+                            return {cached->heuristic, false, false, false};
+                        }
+                    }
+                    if (regression_) {
+                        compute_node_stats(child_ids, child_m, wb.stats[next]);
+                    } else {
+                        if (is_right) wb.stats[next].counts = wb.right_counts[next];
+                        finalize_classification_stats(wb.stats[next], child_m);
+                    }
+                    const double child_leaf = wb.stats[next].leaf_cost;
+                    if (use_cache_) transaction.writes.push_back(
+                        {{}, 0, initial_data_dual(child_leaf, 0),
+                         child_leaf, std::move(child_key), child_m});
+                    ++transaction.complete_rollouts;
+                    return {child_leaf, true, require_legality, false};
+                };
+                const CartRollout left = run_leaf_child(wb.left_ids[next].data(), nl, false);
+                if (left.aborted) return left;
+                const CartRollout right = run_leaf_child(wb.right_ids[next].data(), nr, true);
+                if (right.aborted) return right;
+                const double action_cost = lambda_ + (left.cost + right.cost);
+                if (action_cost < result.cost) {
+                    result = {action_cost,
+                              left.complete && right.complete,
+                              require_legality
+                                  && cart_split_is_legal(split, contexts)
+                                  && left.legal && right.legal,
+                              false};
+                } else if (!left.complete || !right.complete) {
+                    result.complete = result.legal = false;
+                }
+            }
+        }
+        if (use_cache_) transaction.writes.push_back(
+            {{}, 1, initial_data_dual(leaf_cost, 1), result.cost, std::move(key), m});
+        if (result.complete) ++transaction.complete_rollouts;
+        else ++transaction.hybrid_rollouts;
+        return result;
+    }
+
+    CartRollout cart_rollout_node(
+        RolloutWorkBuf& wb, std::size_t level_idx,
+        const std::int32_t* ids, std::size_t m, std::size_t live_count, int depth,
+        CartTransaction& transaction, bool require_legality, KeyPtr key) {
+        const std::size_t next = level_idx + 1;
+        wb.ensure_depth(next);
+        const double leaf_cost = wb.stats[level_idx].leaf_cost;
+        CartRollout result{leaf_cost, true, require_legality, false};
+        if (depth > 0 && leaf_cost > 0.0) {
+            bool aborted = false;
+            const Split split = best_split_flat(
+                wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+                live_count, m, static_cast<double>(m), wb.stats[level_idx], true, &aborted);
+            if (aborted) {
+                transaction.aborted = true;
+                return {0.0, false, false, true};
+            }
+            if (split_admitted(split)) {
+                std::vector<std::shared_ptr<const FeatureContext>> contexts;
+                if (require_legality) {
+                    const int level = std::max(0, max_depth_ - depth);
+                    const int candidate_count = candidate_counts_[std::min(
+                        static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
+                    auto node_ids = std::make_shared<const std::vector<std::int32_t>>(ids, ids + m);
+                    contexts = cart_candidates(
+                        std::move(node_ids), candidate_count, true, &aborted, &split, {}, false);
+                    if (aborted) {
+                        transaction.aborted = true;
+                        return {0.0, false, false, true};
+                    }
+                }
+                std::size_t nl = 0, nr = 0;
+                if (!partition_rollout(wb, next, ids, m, split, wb.stats[level_idx], nl, nr,
+                                       wb.stats[next].counts, wb.right_counts[next], true)) {
+                    transaction.aborted = true;
+                    return {0.0, false, false, true};
+                }
+                auto run_child = [&](const std::int32_t* child_ids, std::size_t child_m,
+                                     bool is_right) -> CartRollout {
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        transaction.aborted = true;
+                        return {0.0, false, false, true};
+                    }
+                    KeyPtr child_key = maybe_key(child_ids, child_m);
+                    if (use_cache_) {
+                        if (const auto cached = cart_cache_lookup_key(
+                                *child_key, child_m, depth - 1, &transaction)) {
+                            ++transaction.hybrid_rollouts;
+                            return {cached->heuristic, false, false, false};
+                        }
+                    }
+                    if (regression_) {
+                        compute_node_stats(child_ids, child_m, wb.stats[next]);
+                    } else {
+                        if (is_right) wb.stats[next].counts = wb.right_counts[next];
+                        finalize_classification_stats(wb.stats[next], child_m);
+                    }
+                    const double child_leaf = wb.stats[next].leaf_cost;
+                    if (depth - 1 == 1 && child_leaf > 0.0) {
+                        return cart_rollout_depth1_from_flat(
+                            wb, next, wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+                            live_count, m, child_ids, child_m,
+                            transaction, require_legality, std::move(child_key));
+                    }
+                    if (depth - 1 > 0 && child_leaf > 0.0) {
+                        bool child_aborted = false;
+                        const std::size_t child_live = materialize_from_flat(
+                            wb, wb.levels[level_idx].data(), wb.live_feats[level_idx].data(),
+                            live_count, m, child_ids, child_m, next, true, &child_aborted);
+                        if (child_aborted) {
+                            transaction.aborted = true;
+                            return {0.0, false, false, true};
+                        }
+                        return cart_rollout_node(
+                            wb, next, child_ids, child_m, child_live, depth - 1,
+                            transaction, require_legality, std::move(child_key));
+                    }
+                    if (use_cache_) transaction.writes.push_back(
+                        {{}, depth - 1, initial_data_dual(child_leaf, depth - 1),
+                         child_leaf, std::move(child_key), child_m});
+                    ++transaction.complete_rollouts;
+                    return {child_leaf, true, require_legality, false};
+                };
+                const CartRollout left = run_child(wb.left_ids[next].data(), nl, false);
+                if (left.aborted) return left;
+                const CartRollout right = run_child(wb.right_ids[next].data(), nr, true);
+                if (right.aborted) return right;
+                const double action_cost = lambda_ + (left.cost + right.cost);
+                if (action_cost < result.cost) {
+                    result = {action_cost,
+                              left.complete && right.complete,
+                              require_legality
+                                  && cart_split_is_legal(split, contexts)
+                                  && left.legal && right.legal,
+                              false};
+                } else if (!left.complete || !right.complete) {
+                    result.complete = result.legal = false;
+                }
+            }
+        }
+        if (use_cache_) transaction.writes.push_back(
+            {{}, depth, initial_data_dual(leaf_cost, depth), result.cost, std::move(key), m});
+        if (result.complete) ++transaction.complete_rollouts;
+        else ++transaction.hybrid_rollouts;
+        return result;
     }
 
     CartRollout cart_guidance_impl(
@@ -2340,33 +3681,48 @@ private:
             transaction.aborted = true;
             return {0.0, false, false, true};
         }
+        const std::size_t m = ids->size();
         if (!key) key = maybe_key(*ids);
         if (allow_cache_lookup && use_cache_) {
             if (const auto cached = key
-                    ? cart_cache_lookup_key(*key, ids->size(), depth, &transaction)
+                    ? cart_cache_lookup_key(*key, m, depth, &transaction)
                     : cart_cache_lookup(*ids, depth, &transaction)) {
                 ++transaction.hybrid_rollouts;
                 return {cached->heuristic, false, false, false};
             }
         }
 
-        const Tree leaf_tree = leaf(*ids, counts(*ids));
-        CartRollout result{leaf_tree.cost, true, require_legality, false};
-        if (depth > 0 && leaf_tree.cost > 0.0) {
+        thread_local RolloutWorkBuf wb;
+        wb.ensure_depth(static_cast<std::size_t>(depth) + 1);
+        compute_node_stats(ids->data(), m, wb.stats[0]);
+        const double leaf_cost = wb.stats[0].leaf_cost;
+        CartRollout result{leaf_cost, true, require_legality, false};
+        if (depth > 0 && leaf_cost > 0.0) {
             bool aborted = false;
             Split split;
-            if (!local_orders && ro_parent_orders) {
-                // Rollout root: sweep the parent's local orders restricted to this node's members;
-                // a stable filter of the global presort, so the sweep sequence is unchanged.
-                thread_local std::vector<std::uint8_t> member;
-                if (member.size() != n_samples_) member.assign(n_samples_, 0);
-                for (const auto id : *ids) member[id] = 1;
-                split = best_split(*ids, static_cast<double>(ids->size()), true, &aborted,
-                                   ro_parent_orders, member.data());
-                for (const auto id : *ids) member[id] = 0;
+            bool root_has_flat = false;
+            std::size_t root_live = 0;
+            if (local_orders) {
+                split = best_split(*ids, static_cast<double>(m), true, &aborted,
+                                   local_orders.get(), nullptr, &wb.stats[0]);
+            } else if (depth == 1) {
+                if (ro_parent_orders) {
+                    thread_local std::vector<std::uint8_t> member;
+                    if (member.size() != n_samples_) member.assign(n_samples_, 0);
+                    for (const auto id : *ids) member[id] = 1;
+                    split = best_split(*ids, static_cast<double>(m), true, &aborted,
+                                       ro_parent_orders, member.data(), &wb.stats[0]);
+                    for (const auto id : *ids) member[id] = 0;
+                } else {
+                    split = best_split(*ids, static_cast<double>(m), true, &aborted,
+                                       nullptr, nullptr, &wb.stats[0]);
+                }
             } else {
-                split = best_split(*ids, static_cast<double>(ids->size()), true, &aborted,
-                                   local_orders.get());
+                const FeatureOrders& src_orders = ro_parent_orders ? *ro_parent_orders : *order_;
+                root_has_flat = true;
+                split = materialize_and_best_split_from_orders(
+                    wb, src_orders, ids->data(), m, static_cast<double>(m),
+                    wb.stats[0], true, &aborted, root_live);
             }
             if (aborted) {
                 transaction.aborted = true;
@@ -2387,24 +3743,70 @@ private:
                     }
                     if (root_contexts) *root_contexts = contexts;
                 }
-                auto [left_rows, right_rows] = partition(*ids, split, true, &aborted);
-                if (aborted) {
+                std::size_t nl = 0, nr = 0;
+                if (!partition_rollout(wb, 1, ids->data(), m, split, wb.stats[0], nl, nr,
+                                       wb.stats[1].counts, wb.right_counts[1], true)) {
                     transaction.aborted = true;
                     return {0.0, false, false, true};
                 }
-                auto left_ids = std::make_shared<const std::vector<std::int32_t>>(
-                    std::move(left_rows));
-                auto right_ids = std::make_shared<const std::vector<std::int32_t>>(
-                    std::move(right_rows));
-                const FeatureOrders* child_ro_orders =
-                    local_orders ? local_orders.get() : ro_parent_orders;
-                const CartRollout left = cart_guidance_impl(
-                    left_ids, depth - 1, transaction, nullptr, true, require_legality,
-                    {}, false, child_ro_orders);
+                auto run_child = [&](const std::int32_t* child_ids, std::size_t child_m,
+                                     bool is_right) -> CartRollout {
+                    if (deadline_expired() || memory_limit_exceeded()) {
+                        transaction.aborted = true;
+                        return {0.0, false, false, true};
+                    }
+                    KeyPtr child_key = maybe_key(child_ids, child_m);
+                    if (use_cache_) {
+                        if (const auto cached = cart_cache_lookup_key(
+                                *child_key, child_m, depth - 1, &transaction)) {
+                            ++transaction.hybrid_rollouts;
+                            return {cached->heuristic, false, false, false};
+                        }
+                    }
+                    if (regression_) {
+                        compute_node_stats(child_ids, child_m, wb.stats[1]);
+                    } else {
+                        if (is_right) wb.stats[1].counts = wb.right_counts[1];
+                        finalize_classification_stats(wb.stats[1], child_m);
+                    }
+                    const double child_leaf = wb.stats[1].leaf_cost;
+                    if (depth - 1 == 1 && child_leaf > 0.0 && root_has_flat) {
+                        return cart_rollout_depth1_from_flat(
+                            wb, 1, wb.levels[0].data(), wb.live_feats[0].data(),
+                            root_live, m, child_ids, child_m,
+                            transaction, require_legality, std::move(child_key));
+                    }
+                    if (depth - 1 > 0 && child_leaf > 0.0) {
+                        bool child_aborted = false;
+                        std::size_t child_live = 0;
+                        if (root_has_flat) {
+                            child_live = materialize_from_flat(
+                                wb, wb.levels[0].data(), wb.live_feats[0].data(),
+                                root_live, m, child_ids, child_m, 1, true, &child_aborted);
+                        } else {
+                            const FeatureOrders& child_src =
+                                local_orders ? *local_orders
+                                : (ro_parent_orders ? *ro_parent_orders : *order_);
+                            child_live = materialize_from_orders(
+                                wb, child_src, child_ids, child_m, 1, true, &child_aborted);
+                        }
+                        if (child_aborted) {
+                            transaction.aborted = true;
+                            return {0.0, false, false, true};
+                        }
+                        return cart_rollout_node(
+                            wb, 1, child_ids, child_m, child_live, depth - 1,
+                            transaction, require_legality, std::move(child_key));
+                    }
+                    if (use_cache_) transaction.writes.push_back(
+                        {{}, depth - 1, initial_data_dual(child_leaf, depth - 1),
+                         child_leaf, std::move(child_key), child_m});
+                    ++transaction.complete_rollouts;
+                    return {child_leaf, true, require_legality, false};
+                };
+                const CartRollout left = run_child(wb.left_ids[1].data(), nl, false);
                 if (left.aborted) return left;
-                const CartRollout right = cart_guidance_impl(
-                    right_ids, depth - 1, transaction, nullptr, true, require_legality,
-                    {}, false, child_ro_orders);
+                const CartRollout right = run_child(wb.right_ids[1].data(), nr, true);
                 if (right.aborted) return right;
                 const double action_cost = lambda_ + (left.cost + right.cost);
                 if (action_cost < result.cost) {
@@ -2427,7 +3829,7 @@ private:
             root_contexts->clear();
         }
         if (use_cache_) transaction.writes.push_back(
-            {ids, depth, initial_data_dual(leaf_tree.cost, depth), result.cost, key});
+            {ids, depth, initial_data_dual(leaf_cost, depth), result.cost, key, m});
         if (result.complete) ++transaction.complete_rollouts;
         else ++transaction.hybrid_rollouts;
         return result;
@@ -2463,7 +3865,8 @@ private:
         for (const auto& write : transaction.writes) {
             if (write.key)
                 cache_.store_cart_if_absent_key(
-                    *write.key, write.ids->size(), write.depth, write.dual, write.heuristic);
+                    *write.key, write.size ? write.size : write.ids->size(),
+                    write.depth, write.dual, write.heuristic);
             else
                 cache_.store_cart_if_absent(
                     *write.ids, n_samples_, write.depth, write.dual, write.heuristic);
@@ -2622,9 +4025,9 @@ private:
         return {static_cast<std::uint32_t>(ao_commits_.size() - 1)};
     }
 
-    AoDataState& data(DataId id) { return *ao_data_.at(id.slot); }
-    AoShapeState& shape_state(ShapeId id) { return *ao_shapes_.at(id.slot); }
-    AoCommitState& commit_state(CommitId id) { return *ao_commits_.at(id.slot); }
+    AoDataState& data(DataId id) { return *ao_data_[id.slot]; }
+    AoShapeState& shape_state(ShapeId id) { return *ao_shapes_[id.slot]; }
+    AoCommitState& commit_state(CommitId id) { return *ao_commits_[id.slot]; }
 
     double initial_data_dual(double leaf_error, int depth) const {
         return depth == 0 || leaf_error == 0.0
@@ -2721,8 +4124,14 @@ private:
         std::shared_ptr<const std::vector<std::int32_t>> ids, int depth,
         CartTransaction& transaction, const FeatureOrders* ro_parent_orders = nullptr,
         std::optional<double> known_leaf_error = std::nullopt) {
-        const double leaf_cost = known_leaf_error
-            ? *known_leaf_error : leaf(*ids, counts(*ids)).cost;
+        double leaf_cost = 0.0;
+        if (known_leaf_error) {
+            leaf_cost = *known_leaf_error;
+        } else {
+            thread_local NodeStats tl_stats;
+            compute_node_stats(ids->data(), ids->size(), tl_stats);
+            leaf_cost = tl_stats.leaf_cost;
+        }
         if (depth == 0 || leaf_cost == 0.0) return leaf_cost;
         KeyPtr key = maybe_key(*ids);
         if (use_cache_) {
