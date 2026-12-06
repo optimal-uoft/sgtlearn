@@ -114,7 +114,7 @@ bool Splitter<StatsT, PredictT>::findBestSplit(UnivariateSplitCandidate &split,
     const float prevValue = X(i - 1);
     if (!missing_values::is_finite(prevValue))
       throw std::runtime_error("NaN value passed to findBestSplit");
-    if (currValue <= prevValue + static_cast<float>(1e-7))
+    if (!missing_values::is_distinct_split_value(prevValue, currValue))
       continue;
 
     const double Wl = intervalWeight(split.start, i - 1);
@@ -127,13 +127,7 @@ bool Splitter<StatsT, PredictT>::findBestSplit(UnivariateSplitCandidate &split,
     found = true;
     bestProxyImprovement = proxyImprovement;
 
-    double threshold = static_cast<double>(prevValue) / 2.0 +
-                       static_cast<double>(currValue) / 2.0;
-    if (threshold == static_cast<double>(currValue) ||
-        !std::isfinite(threshold)) {
-      threshold = static_cast<double>(prevValue);
-    }
-    split.threshold = threshold;
+    split.threshold = missing_values::midpoint_threshold(prevValue, currValue);
 
     split.leftStart = split.start;
     split.leftEnd = i - 1;

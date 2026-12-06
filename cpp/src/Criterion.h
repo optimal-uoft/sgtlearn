@@ -5,7 +5,9 @@
  * @brief Closed-form impurity and loss helpers shared by splitters and branch-assignment processors.
  */
 
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <vector>
 
 namespace Criterion {
@@ -47,4 +49,12 @@ AbsoluteErrorStats absoluteError(const std::vector<float> &ys,
  */
 AbsoluteErrorStats absoluteErrorPresorted(const std::vector<float> &ys,
                                           const std::vector<float> &weights);
+
+/** Index of the largest element in ``values`` (first maximum on ties; 0 if empty). */
+inline size_t argMax(const std::vector<double> &values) {
+  if (values.empty())
+    return 0;
+  return static_cast<size_t>(
+      std::distance(values.begin(), std::max_element(values.begin(), values.end())));
+}
 } // namespace Criterion

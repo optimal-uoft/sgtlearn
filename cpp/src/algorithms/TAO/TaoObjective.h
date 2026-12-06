@@ -102,8 +102,6 @@ public:
                                                size_t minLeafSize) const;
 
 private:
-  static size_t argMax(const std::vector<double> &counts);
-
   double rewardSumForBins(const arma::Row<size_t> &bins,
                           const std::vector<size_t> &binToPartition) const;
 

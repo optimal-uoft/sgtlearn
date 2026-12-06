@@ -36,9 +36,6 @@ public:
   size_t feature;
 
 protected:
-  bool leavesProcessed = false;
-
-  std::vector<PredictT> binPredictions;
   std::vector<double> thresholds_;
   std::map<std::tuple<size_t, size_t>, UnivariateSplitCandidate> leaves;
   size_t rootLeftEnd_ = SIZE_MAX;
@@ -50,12 +47,28 @@ protected:
    * non-finite training samples so callers can decide the NaN branch after
    * coordinate descent has run on the numeric bins.
    */
-  bool nanSeen_ = false;
   std::vector<StatsT> nanStats_;
   size_t nanNumSamples_ = 0;
   double nanNodeWeight_ = 0.0;
   /** Training column indices (into the columns passed to ``Train``) of NaN rows. */
   std::vector<size_t> nanInSampleIndices_;
+
+  static arma::frowvec sortedSampleWeights(const arma::uvec &sortedOrder,
+                                           const arma::Row<float> &sampleWeights) {
+    arma::frowvec w(sortedOrder.n_elem);
+    if (sampleWeights.n_elem == 0) {
+      w.ones();
+      return w;
+    }
+    for (arma::uword i = 0; i < sortedOrder.n_elem; ++i) {
+      const arma::uword idx = sortedOrder(i);
+      if (idx >= sampleWeights.n_elem)
+        throw std::invalid_argument(
+            "sample_weights index out of range for training sample order");
+      w(i) = sampleWeights(idx);
+    }
+    return w;
+  }
 
   void processLeaves(arma::uvec sortedOrder,
                      Splitter<StatsT, PredictT> &splitter);
@@ -77,9 +90,6 @@ public:
     return this->leafStats_.size() - 1;
   }
 
-  /** Total routing bins including the trailing NaN bin. */
-  size_t numRoutingBins() const { return this->numLeaves_ + 1; }
-
   void transform(const arma::fmat &X, arma::Row<size_t> &binLoc) const override;
 
   /**
@@ -99,32 +109,6 @@ public:
       assignments.push_back(leaf.end <= rootLeftEnd_ ? 0 : 1);
     assignments.push_back(missingBranch);
     return assignments;
-  }
-
-  std::vector<std::vector<size_t>> &getInSampleDiscretizations() {
-    return this->inSampleDiscretizations();
-  }
-
-  std::vector<PredictT> &getBinPredictions();
-
-  std::vector<std::vector<StatsT>> &getLeafStats() { return this->leafStats(); }
-
-  std::vector<size_t> &getLeafNumSamples() { return this->leafNumSamples(); }
-
-  std::vector<double> &getLeafNodeWeights() { return this->leafNodeWeights(); }
-
-  /** Aggregated NaN-bucket stats (class counts, or ``[sum w*y, sum w*y^2]``). */
-  const std::vector<StatsT> &getNanStats() const { return nanStats_; }
-
-  /** Unweighted count of non-finite training samples. */
-  size_t getNanNumSamples() const { return nanNumSamples_; }
-
-  /** Summed sample weight of the NaN bucket. */
-  double getNanNodeWeight() const { return nanNodeWeight_; }
-
-  /** Training column indices of the NaN-bucket samples. */
-  const std::vector<size_t> &getNanInSampleIndices() const {
-    return nanInSampleIndices_;
   }
 
   ~UnivariateDiscretizer() override = default;

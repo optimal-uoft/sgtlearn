@@ -18,6 +18,20 @@ inline bool is_finite(float value) {
   return std::isfinite(static_cast<double>(value));
 }
 
+/** Shared tie-tolerance rule for adjacent sorted float32 feature values. */
+inline bool is_distinct_split_value(float previous, float current) {
+  return current > previous + 1e-7F;
+}
+
+/** Overflow-safe midpoint threshold between distinct sorted float32 values. */
+inline double midpoint_threshold(float previous, float current) {
+  double threshold = static_cast<double>(previous) / 2.0 +
+                     static_cast<double>(current) / 2.0;
+  if (!std::isfinite(threshold) || threshold == static_cast<double>(current))
+    threshold = static_cast<double>(previous);
+  return threshold;
+}
+
 /** Sorted sample indices (finite ascending, then non-finite tail) plus tail start. */
 struct FiniteFirstSort {
   arma::uvec order;

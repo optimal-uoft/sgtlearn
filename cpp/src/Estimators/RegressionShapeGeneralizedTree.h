@@ -117,6 +117,18 @@ public:
   arma::Mat<double> predict(const arma::fmat &X) const;
 
   /**
+   * Write predicted responses directly into a contiguous buffer of
+   * ``nOutputs_ * X.n_cols`` entries (sample-major: ``out[s * nOutputs + o]``).
+   */
+  void predictInto(const arma::fmat &X, double *out) const;
+
+  /**
+   * Refresh flat leaf prediction table from ``leafPredictions_``.
+   * Call after fit or after TAO updates leaf predictions.
+   */
+  void refreshLeafCaches();
+
+  /**
    * Per outer-tree node index: for squared error, concatenated
    * ``[Σw·y0, Σw·y0², Σw·y1, Σw·y1², ...]`` (length ``2 * nOutputs``) at leaves
    * (empty at internal nodes after fit). For absolute error, empty at every
@@ -145,6 +157,8 @@ private:
    * ``nOutputs_`` (mean per output for squared error, median for absolute).
    */
   std::vector<std::vector<double>> leafPredictions_;
+  /** Flat per-node prediction cache: ``flatLeafPredictions_[nodeIdx * nOutputs_ + o]``. */
+  std::vector<double> flatLeafPredictions_;
 
   double impurityAtNode(const arma::Mat<float> &y,
                         const ShapeFunctionNode &node) const;

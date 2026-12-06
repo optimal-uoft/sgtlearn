@@ -12,16 +12,16 @@ import numpy as np
 from joblib import Parallel, delayed, effective_n_jobs
 from sklearn.base import BaseEstimator
 from sklearn.utils import check_random_state
-from sklearn.utils.validation import check_array, check_is_fitted
+from sklearn.utils.validation import check_is_fitted
 
 from sgtlearn._features import ProcessedFeatures
 from sgtlearn.base import (
-    _as_native_X,
     _column_names_from_X,
     _configure_processed_features,
     _restore_on_error,
     _suppress_mae_cd_warning,
     _validate_int,
+    _validate_predict_X,
     _warn_if_mae_cd_disabled,
 )
 
@@ -296,14 +296,7 @@ class RandomSGForest(BaseEstimator, ABC):
                 UserWarning,
                 stacklevel=2,
             )
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            return np.stack(
-                [
-                    np.asarray(est.feature_importances_, dtype=np.float64)
-                    for est in self.estimators_
-                ]
-            )
+        return np.stack([est._raw_feature_importances() for est in self.estimators_])
 
     @property
     def mean_feature_importances_(self) -> np.ndarray:
@@ -327,16 +320,13 @@ class RandomSGForest(BaseEstimator, ABC):
         return self._tree_feature_importances_matrix().std(axis=0)
 
     def _check_predict_X(self, X: np.ndarray) -> np.ndarray:
-        check_is_fitted(self, attributes=("estimators_",))
-        X = check_array(
-            X, accept_sparse=False, dtype=np.float64, ensure_all_finite="allow-nan"
-        )
-        if X.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {X.shape[1]} features, but {type(self).__name__} is expecting "
-                f"{self.n_features_in_} features as in fit."
-            )
-        return _as_native_X(X)
+        return _validate_predict_X(self, X, attributes=("estimators_",))
+
+    def _predict_n_jobs(self, n_samples: int) -> int:
+        if len(self.estimators_) <= 1 or n_samples < 256:
+            return 1
+        n_jobs_req = 1 if self.n_jobs is None else self.n_jobs
+        return min(effective_n_jobs(n_jobs_req), len(self.estimators_))
 
 
 __all__ = ["RandomSGForest", "_n_samples_bootstrap"]

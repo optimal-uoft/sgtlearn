@@ -130,10 +130,33 @@ public:
   arma::Mat<size_t> predict(const arma::fmat &X) const;
 
   /**
+   * Write hard class predictions directly into a contiguous buffer of
+   * ``nOutputs_ * X.n_cols`` entries (sample-major: ``out[s * nOutputs + o]``,
+   * matching F-contiguous ``(nOutputs, nSamples)`` and C-contiguous
+   * ``(nSamples, nOutputs)``).
+   */
+  void predictInto(const arma::fmat &X, size_t *out) const;
+
+  /**
    * Class probabilities: one ``(classesPerOutput[o], numSamples)`` matrix per
    * output. Single-output returns a length-1 vector.
    */
   std::vector<arma::fmat> predictProba(const arma::fmat &X) const;
+
+  /**
+   * Write class probabilities directly into pre-allocated per-output buffers
+   * (each of length ``classesPerOutput_[o] * X.n_cols``, sample-major:
+   * ``outPtrs[o][s * K_o + c]``).
+   */
+  void predictProbaInto(const arma::fmat &X,
+                        const std::vector<float *> &outPtrs) const;
+
+  /**
+   * Recompute cached per-node argMax and normalized probability tables from
+   * ``classCounts``, and recompile the flat inference plan. Call after fit
+   * or after TAO updates leaf histograms / routers.
+   */
+  void refreshLeafCaches();
 
   /**
    * Per-node class histograms (also populated at internal nodes).
@@ -156,6 +179,11 @@ private:
   std::vector<size_t> numClasses_;
   /** Resolved per-output class counts, set at ``fit`` (length ``nOutputs_``). */
   std::vector<size_t> classesPerOutput_;
+
+  /** Flat per-node argMax class cache: ``leafArgMax_[nodeIdx * nOutputs_ + o]``. */
+  std::vector<size_t> leafArgMax_;
+  /** Flat per-output normalized probability cache: ``leafProba_[o][nodeIdx * K_o + c]``. */
+  std::vector<std::vector<float>> leafProba_;
 
   /** Resolve ``classesPerOutput_`` from config and ``y``. */
   void resolveOutputLayout(size_t nOutputs);

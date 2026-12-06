@@ -5,9 +5,8 @@
  * @brief Classification impurity splitter: per-interval weighted class count vectors and majority-vote prediction.
  */
 
-#include <algorithm>
 #include <cstddef>
-#include <iterator>
+#include "Criterion.h"
 #include "Splitter.h"
 #include <armadillo>
 #include <limits>
@@ -55,10 +54,8 @@ public:
   std::vector<size_t> predict(const UnivariateSplitCandidate &split) override {
     const auto &v = getStats(split);
     std::vector<size_t> preds(nOutputs_, 0);
-    for (size_t o = 0; o < nOutputs_; ++o) {
-      auto it = std::max_element(v[o].begin(), v[o].end());
-      preds[o] = static_cast<size_t>(std::distance(v[o].begin(), it));
-    }
+    for (size_t o = 0; o < nOutputs_; ++o)
+      preds[o] = Criterion::argMax(v[o]);
     return preds;
   }
 

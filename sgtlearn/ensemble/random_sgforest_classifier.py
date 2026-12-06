@@ -6,19 +6,45 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import numpy as np
+from joblib import Parallel, delayed
 from sklearn.base import ClassifierMixin
-from sklearn.utils.validation import check_X_y
 
-from sgtlearn._multioutput import (
-    encode_classification_targets,
-    unwrap_classifier_public_attrs,
-)
-from sgtlearn._weights import (
-    effective_sample_weight_classification,
-    normalize_sample_weight,
-)
-from sgtlearn.base import SGTClassifier, _as_native_X
+from sgtlearn._multioutput import unwrap_classifier_public_attrs
+from sgtlearn.base import SGTClassifier, _validate_classification_X_y
 from sgtlearn.ensemble._random_sgforest import RandomSGForest
+
+
+def _accumulate_proba_chunk(
+    estimators: Sequence[SGTClassifier],
+    X32: np.ndarray,
+    n_outputs: int,
+    n_classes_list: list[int],
+) -> tuple[list[np.ndarray], list[int], list[np.ndarray | None]]:
+    """Accumulate raw float32 probabilities for a slice of trees into float64."""
+    n_samples = X32.shape[0]
+    accs = [
+        np.zeros((n_samples, n_classes_list[o]), dtype=np.float64)
+        for o in range(n_outputs)
+    ]
+    nonzero_trees = [0] * n_outputs
+    nonzero_rows: list[np.ndarray | None] = [None] * n_outputs
+
+    for est in estimators:
+        raw = est._est.predict_proba(X32)
+        probas = (raw,) if n_outputs == 1 else raw
+        for o in range(n_outputs):
+            p = np.asarray(probas[o])
+            accs[o] += p
+            sums = p.sum(axis=1)
+            if sums.all():
+                nonzero_trees[o] += 1
+            else:
+                nz = nonzero_rows[o]
+                if nz is None:
+                    nz = np.zeros((n_samples, 1), dtype=np.int64)
+                    nonzero_rows[o] = nz
+                nz += (sums > 0)[:, None]
+    return accs, nonzero_trees, nonzero_rows
 
 
 class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
@@ -210,29 +236,17 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
     def _check_X_y(
         self, X: np.ndarray, y: np.ndarray, sample_weight: np.ndarray | None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        X, y = check_X_y(
-            X,
-            y,
-            accept_sparse=False,
-            dtype=np.float64,
-            ensure_all_finite="allow-nan",
-            multi_output=True,
+        X32, _, y_enc, encoders, classes_list, n_classes_list, sw = (
+            _validate_classification_X_y(
+                X,
+                y,
+                sample_weight,
+                class_weight=self.class_weight,
+                estimator_name="RandomSGForestClassifier",
+            )
         )
-        X32 = _as_native_X(X)
-        y_enc, encoders, classes_list, n_classes_list = encode_classification_targets(y)
-        n_outputs = y_enc.shape[1]
-        if any(k < 2 for k in n_classes_list):
-            raise ValueError(
-                "RandomSGForestClassifier requires at least two classes per output."
-            )
-        if self.class_weight is None:
-            sw = normalize_sample_weight(sample_weight, X.shape[0])
-        else:
-            sw = effective_sample_weight_classification(
-                sample_weight, y_enc, self.class_weight, classes_list
-            )
         _, self.classes_, self.n_classes_ = unwrap_classifier_public_attrs(
-            encoders, classes_list, n_classes_list, n_outputs
+            encoders, classes_list, n_classes_list, y_enc.shape[1]
         )
         self._label_encoders_ = list(encoders)
         return X32, y_enc, sw
@@ -259,19 +273,45 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
             if n_outputs == 1
             else [int(k) for k in self.n_classes_]
         )
-        accs = [
-            np.zeros((X32.shape[0], n_classes_list[o]), dtype=np.float64)
-            for o in range(n_outputs)
-        ]
-        for est in self.estimators_:
-            probas = est._predict_proba_native(X32)
-            if n_outputs == 1:
-                accs[0] += np.asarray(probas)
-            else:
+        n_jobs = self._predict_n_jobs(X32.shape[0])
+        if n_jobs == 1:
+            accs, nonzero_trees, nonzero_rows = _accumulate_proba_chunk(
+                self.estimators_, X32, n_outputs, n_classes_list
+            )
+        else:
+            chunks = [self.estimators_[i::n_jobs] for i in range(n_jobs)]
+            results = Parallel(n_jobs=n_jobs, prefer="threads")(
+                delayed(_accumulate_proba_chunk)(
+                    chunk, X32, n_outputs, n_classes_list
+                )
+                for chunk in chunks
+            )
+            accs, nonzero_trees, nonzero_rows = results[0]
+            for c_accs, c_nz_trees, c_nz_rows in results[1:]:
                 for o in range(n_outputs):
-                    accs[o] += np.asarray(probas[o])
+                    accs[o] += c_accs[o]
+                    nonzero_trees[o] += c_nz_trees[o]
+                    if c_nz_rows[o] is not None:
+                        if nonzero_rows[o] is None:
+                            nonzero_rows[o] = c_nz_rows[o]
+                        else:
+                            nonzero_rows[o] += c_nz_rows[o]
+
         for o in range(n_outputs):
-            accs[o] /= n_trees
+            acc = accs[o]
+            row_sums = acc.sum(axis=1, keepdims=True)
+            nz_rows = nonzero_rows[o]
+            if nz_rows is None:
+                if row_sums.all():
+                    acc /= row_sums
+                else:
+                    np.divide(acc, row_sums, out=acc, where=row_sums > 0)
+            else:
+                nz_rows += nonzero_trees[o]
+                mask = row_sums > 0
+                scale = np.zeros_like(row_sums)
+                scale[mask] = nz_rows[mask] / (n_trees * row_sums[mask])
+                acc *= scale
         return accs[0] if n_outputs == 1 else accs
 
     def predict(self, X: np.ndarray) -> np.ndarray:

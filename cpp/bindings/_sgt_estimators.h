@@ -429,29 +429,52 @@ public:
 
   py::array_t<size_t> predict(const py::array &X) {
     auto Xb = asSamplesByFeatures<float>(X, "X");
-    arma::Mat<size_t> preds;
+    if (!impl_->isFitted())
+      throw std::logic_error(
+          "ClassificationShapeGeneralizedTree::predict: model is not fitted");
+    const py::ssize_t nSamples = static_cast<py::ssize_t>(Xb.view().n_cols);
+    const py::ssize_t nOutputs = static_cast<py::ssize_t>(impl_->nOutputs());
+    py::array_t<size_t> out =
+        (nOutputs == 1)
+            ? py::array_t<size_t>(nSamples)
+            : py::array_t<size_t>({nSamples, nOutputs});
+    size_t *outPtr = out.mutable_data();
     {
       py::gil_scoped_release release;
-      preds = impl_->predict(Xb.view());
+      impl_->predictInto(Xb.view(), outPtr);
     }
-    // arma (numOutputs, numSamples) -> numpy (numSamples,) or (numSamples, numOutputs)
-    return samplesByOutputsToNumpy(preds);
+    return out;
   }
 
   py::object predictProba(const py::array &X) {
     auto Xb = asSamplesByFeatures<float>(X, "X");
-    std::vector<arma::fmat> proba;
+    if (!impl_->isFitted())
+      throw std::logic_error(
+          "ClassificationShapeGeneralizedTree::predictProba: model is not "
+          "fitted");
+    const py::ssize_t nSamples = static_cast<py::ssize_t>(Xb.view().n_cols);
+    const auto &classes = impl_->classesPerOutput();
+    const size_t nOutputs = classes.size();
+    std::vector<py::array_t<float>> arrays;
+    std::vector<float *> outPtrs;
+    arrays.reserve(nOutputs);
+    outPtrs.reserve(nOutputs);
+    for (size_t o = 0; o < nOutputs; ++o) {
+      arrays.emplace_back(
+          py::array_t<float>({nSamples, static_cast<py::ssize_t>(classes[o])}));
+      outPtrs.push_back(arrays.back().mutable_data());
+    }
     {
       py::gil_scoped_release release;
-      proba = impl_->predictProba(Xb.view());
+      impl_->predictProbaInto(Xb.view(), outPtrs);
     }
     // Single output: return one (numSamples, numClasses) array. Multi-output:
     // return a list with one such array per output (sklearn convention).
-    if (proba.size() == 1)
-      return samplesByFeaturesToNumpy(proba.front());
+    if (nOutputs == 1)
+      return std::move(arrays.front());
     py::list out;
-    for (const arma::fmat &p : proba)
-      out.append(samplesByFeaturesToNumpy(p));
+    for (auto &arr : arrays)
+      out.append(std::move(arr));
     return out;
   }
 
@@ -585,13 +608,21 @@ public:
 
   py::array_t<double> predict(const py::array &X) {
     auto Xb = asSamplesByFeatures<float>(X, "X");
-    arma::Mat<double> preds;
+    if (!impl_->isFitted())
+      throw std::logic_error(
+          "RegressionShapeGeneralizedTree::predict: model is not fitted");
+    const py::ssize_t nSamples = static_cast<py::ssize_t>(Xb.view().n_cols);
+    const py::ssize_t nOutputs = static_cast<py::ssize_t>(impl_->nOutputs());
+    py::array_t<double> out =
+        (nOutputs == 1)
+            ? py::array_t<double>(nSamples)
+            : py::array_t<double>({nSamples, nOutputs});
+    double *outPtr = out.mutable_data();
     {
       py::gil_scoped_release release;
-      preds = impl_->predict(Xb.view());
+      impl_->predictInto(Xb.view(), outPtr);
     }
-    // arma (numOutputs, numSamples) -> numpy (numSamples,) or (numSamples, numOutputs)
-    return samplesByOutputsToNumpy(preds);
+    return out;
   }
 
   /**

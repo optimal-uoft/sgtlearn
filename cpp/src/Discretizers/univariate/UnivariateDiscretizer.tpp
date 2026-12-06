@@ -15,7 +15,6 @@ void UnivariateDiscretizer<StatsT, PredictT>::processLeaves(
   if (step != Step::FitTree)
     throw std::runtime_error("tree must be fit before leaves are processed");
   this->inSampleDiscretizations_.clear();
-  binPredictions.clear();
   thresholds_.clear();
   this->leafStats_.clear();
   this->leafNumSamples_.clear();
@@ -24,7 +23,6 @@ void UnivariateDiscretizer<StatsT, PredictT>::processLeaves(
     this->inSampleDiscretizations_.push_back(
         arma::conv_to<std::vector<size_t>>::from(
             sortedOrder.subvec(leaf.start, leaf.end)));
-    binPredictions.push_back(splitter.predict(leaf));
     this->leafStats_.push_back(splitter.getStats(leaf));
     this->leafNumSamples_.push_back(leaf.numSamples);
     this->leafNodeWeights_.push_back(leaf.nodeWeight);
@@ -107,10 +105,4 @@ void UnivariateDiscretizer<StatsT, PredictT>::transform(const arma::fmat &X,
         std::lower_bound(thresholds_.begin(), thresholds_.end(), value);
     binLoc(col) = static_cast<size_t>(std::distance(thresholds_.begin(), it));
   }
-}
-
-template <typename StatsT, typename PredictT>
-std::vector<PredictT> &UnivariateDiscretizer<StatsT, PredictT>::getBinPredictions() {
-  this->ensureTrained();
-  return binPredictions;
 }

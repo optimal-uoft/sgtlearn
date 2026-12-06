@@ -49,9 +49,7 @@ std::vector<size_t> CategoricalClassificationSplitter::predict(
     const std::vector<size_t> &samples) {
   const auto counts = classCounts(samples);
   std::vector<size_t> preds(nOutputs_, 0);
-  for (size_t o = 0; o < nOutputs_; ++o) {
-    auto it = std::max_element(counts[o].begin(), counts[o].end());
-    preds[o] = static_cast<size_t>(std::distance(counts[o].begin(), it));
-  }
+  for (size_t o = 0; o < nOutputs_; ++o)
+    preds[o] = Criterion::argMax(counts[o]);
   return preds;
 }
