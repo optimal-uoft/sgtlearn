@@ -1,16 +1,18 @@
-"""Tree visualization for fitted SGT estimators.
+"""Tree visualization for fitted SGT and Literati estimators.
 
-``plot_tree`` renders a fitted ``SGTClassifier`` / ``SGTRegressor`` with
-matplotlib: every internal node is drawn as a small panel of its routing
-bins colored by the destination child partition (a two-feature heatmap for
-pair nodes) plus histograms of ``X`` when it is supplied, and every leaf is
-drawn as colored text with the predicted class / value.
+``plot_tree`` renders a fitted ``SGTClassifier``, ``SGTRegressor``,
+``LiteratiClassifier``, or ``LiteratiRegressor`` with matplotlib: every
+internal node is drawn as a small panel of its routing bins colored by the
+destination child partition (a two-feature heatmap for pair nodes) plus
+histograms of ``X`` when it is supplied, and every leaf is drawn as colored
+text with the predicted class / value.
 ``export_text`` returns the same tree as indented routing rules, and
 ``export_graphviz`` as Graphviz DOT source with the same panels.
 """
 
 from __future__ import annotations
 
+import colorsys
 import html
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -20,11 +22,48 @@ import numpy as np
 from sklearn.utils.validation import check_is_fitted
 
 from sgtlearn.base import SGTClassifier, SGTRegressor
+from sgtlearn.optimal import LiteratiClassifier, LiteratiRegressor
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
 
 __all__ = ["export_graphviz", "export_text", "plot_tree"]
+
+_CLASSIFIER_TYPES = (SGTClassifier, LiteratiClassifier)
+_REGRESSOR_TYPES = (SGTRegressor, LiteratiRegressor)
+_SUPPORTED_ESTIMATORS = _CLASSIFIER_TYPES + _REGRESSOR_TYPES
+
+
+def _is_classifier(estimator: Any) -> bool:
+    return isinstance(estimator, _CLASSIFIER_TYPES)
+
+
+def _check_fitted_estimator(estimator: Any, caller: str) -> None:
+    if not isinstance(estimator, _SUPPORTED_ESTIMATORS):
+        raise TypeError(
+            f"{caller} expects an SGTClassifier, SGTRegressor, "
+            f"LiteratiClassifier, or LiteratiRegressor; got "
+            f"{type(estimator).__name__}"
+        )
+    if isinstance(estimator, (SGTClassifier, SGTRegressor)):
+        check_is_fitted(estimator, attributes=("_est",))
+    else:
+        check_is_fitted(estimator)
+
+
+def _is_drawn_leaf(node: dict, max_depth: int | None) -> bool:
+    return bool(
+        node["is_leaf"] or (max_depth is not None and node["depth"] >= max_depth)
+    )
+
+
+def _sub_fontsize(fontsize: int | None, delta: int) -> int | None:
+    return max(fontsize - delta, 1) if isinstance(fontsize, int) else None
+
+
+def _nan_partition(node: dict) -> int:
+    part = node.get("nan_prediction_partition")
+    return 0 if part is None else int(part)
 
 
 def export_text(
@@ -46,7 +85,7 @@ def export_text(
 
     Parameters
     ----------
-    estimator : SGTClassifier or SGTRegressor
+    estimator : SGTClassifier, SGTRegressor, LiteratiClassifier, or LiteratiRegressor
         Fitted estimator to export.
     feature_names : sequence of str, optional
         Names for the input columns. Defaults to ``feature_names_in_`` when
@@ -71,7 +110,7 @@ def export_text(
     nodes = {n["id"]: n for n in tree["nodes"]}
 
     def leaf_text(node: dict) -> str:
-        if not isinstance(estimator, SGTClassifier):
+        if not _is_classifier(estimator):
             return f"value: {_format_regression_value(node['value'], decimals)}"
         counts = node["class_counts"]
         text = "class: " + _majority_class(counts, names_per_output)
@@ -125,7 +164,7 @@ def export_graphviz(
 
     Parameters
     ----------
-    estimator : SGTClassifier or SGTRegressor
+    estimator : SGTClassifier, SGTRegressor, LiteratiClassifier, or LiteratiRegressor
         Fitted estimator to export.
     out_file : str, path-like or file object, optional
         Where to write the DOT source. When omitted, it is returned instead.
@@ -151,7 +190,7 @@ def export_graphviz(
     )
     X_arr = _validate_X(estimator, X)
     reach = _route_samples(tree, X_arr) if X_arr is not None else {}
-    is_classifier = isinstance(estimator, SGTClassifier)
+    is_classifier = _is_classifier(estimator)
     values = [v for n in tree["nodes"] if (v := _first_value(n)) is not None]
     v_lo, v_hi = (min(values), max(values)) if values else (0.0, 0.0)
 
@@ -378,7 +417,7 @@ def _univariate_panel(
         per_bar = _PANEL_FINE_COLS // _PANEL_HIST_BINS
         counts = [int(hist[j // per_bar]) for j in range(_PANEL_FINE_COLS)]
         if n_missing:
-            parts += [None, int(node.get("nan_prediction_partition", 0))]
+            parts += [None, _nan_partition(node)]
             widths += [_PANEL_GAP_PX, _PANEL_NAN_PX]
             counts += [0, int(n_missing)]
     # Tick and label each visible color switch, with the threshold that
@@ -480,7 +519,7 @@ def _categorical_panel(
             else:
                 counts[keep.index(_categorical_bin_index(active, bins))] += 1
         if n_missing:
-            parts += [None, int(node.get("nan_prediction_partition", 0))]
+            parts += [None, _nan_partition(node)]
             widths += [_PANEL_GAP_PX, _PANEL_NAN_PX]
             counts += [0, n_missing]
             labels += [None, "NaN"]
@@ -810,7 +849,7 @@ def _prepare_export(
     validate_feature_names: bool = True,
 ) -> tuple[dict, list[str], Callable[[Sequence[int]], str], list[Any]]:
     """Validate inputs shared by the exporters and resolve display names."""
-    _check_fitted_sgt(estimator, caller)
+    _check_fitted_estimator(estimator, caller)
     n_features = estimator.n_features_in_ or 0
     if (
         validate_feature_names
@@ -835,7 +874,7 @@ def _prepare_export(
         )
 
     if default_class_indices:
-        if not isinstance(estimator, SGTClassifier):
+        if not _is_classifier(estimator):
             names_per_output: list[Any] = []
         elif class_names in (None, False):
             names_per_output = [
@@ -872,10 +911,14 @@ def _majority_class(counts: Sequence[Sequence[float]], names_per_output: list) -
 
 
 def _node_feature_label(
-    node: dict, feat_names: list[str], group_label: Callable[[Sequence[int]], str]
+    node: dict,
+    feat_names: list[str],
+    group_label: Callable[[Sequence[int]], str],
+    *,
+    pair_sep: str = " & ",
 ) -> str:
     if _is_pair_node(node):
-        return " & ".join(group_label(a["columns"]) for a in node["pair_axes"])
+        return pair_sep.join(group_label(a["columns"]) for a in node["pair_axes"])
     if _is_categorical_node(node):
         return group_label(node["features"])
     return _column_label(int(node["feature"]), feat_names)
@@ -907,22 +950,14 @@ def _fmt_list(values: Sequence[float], decimals: int) -> str:
     return "[" + ", ".join(f"{v:.{decimals}f}" for v in values) + "]"
 
 
-def _check_fitted_sgt(estimator: Any, caller: str) -> None:
-    if not isinstance(estimator, (SGTClassifier, SGTRegressor)):
-        raise TypeError(
-            f"{caller} expects an SGTClassifier or SGTRegressor; got "
-            f"{type(estimator).__name__}"
-        )
-    check_is_fitted(estimator, attributes=("_est",))
-
-
 def _resolve_feature_names(
     estimator: Any, feature_names: Sequence[str] | None
 ) -> list[str]:
     if feature_names is not None:
         return list(feature_names)
-    if estimator.feature_names_in_ is not None:
-        return [str(n) for n in estimator.feature_names_in_]
+    names_in = getattr(estimator, "feature_names_in_", None)
+    if names_in is not None:
+        return [str(n) for n in names_in]
     return [f"X[{i}]" for i in range(estimator.n_features_in_ or 0)]
 
 
@@ -938,14 +973,18 @@ def _child_regions(node: dict) -> list[list[list[tuple]]]:
     - ``("in", cols, cats)``: the active one-hot column of ``cols`` is in ``cats``
     - ``("none", cols)``: no column of ``cols`` is active (missing category)
 
-    The rules replay the native router on float32 input, so ``export_text``
-    and ``export_graphviz`` describe exactly what ``predict`` does.
+    The rules replay the native router, so ``export_text`` and
+    ``export_graphviz`` describe exactly what ``predict`` does.
     """
     regions: list[list[list[tuple]]] = [[] for _ in node["children"]]
     if _is_pair_node(node):
         _add_pair_regions(node, regions)
         return regions
-    nan_child = int(node.get("nan_prediction_partition", 0))
+    has_nan_route = (
+        "nan_prediction_partition" not in node
+        or node["nan_prediction_partition"] is not None
+    )
+    nan_child = _nan_partition(node) if has_nan_route else None
     if _is_categorical_node(node):
         cols = tuple(int(c) for c in node["features"])
         cats: list[set[int]] = [set() for _ in regions]
@@ -955,14 +994,16 @@ def _child_regions(node: dict) -> list[list[list[tuple]]]:
         for region, child_cats in zip(regions, cats):
             if child_cats:
                 region.append([("in", cols, tuple(sorted(child_cats)))])
-        regions[nan_child].append([("none", cols)])
+        if nan_child is not None:
+            regions[nan_child].append([("none", cols)])
         return regions
     col = int(node["feature"])
     for lo, hi, k in _merge_routing_regions(
         list(node["thresholds"]), list(node["bin_to_partition"]), -np.inf, np.inf
     ):
         regions[int(k)].append([("range", col, lo, hi)])
-    regions[nan_child].append([("nan", col)])
+    if nan_child is not None:
+        regions[nan_child].append([("nan", col)])
     return regions
 
 
@@ -1293,7 +1334,10 @@ def _route_samples(tree: dict, X) -> dict[int, Any]:
     ``nan_prediction_partition``); a pair node replays ``pair_inner_tree``.
     """
 
-    X_arr = np.asarray(X, dtype=np.float32).astype(np.float64)
+    if tree.get("input_dtype") == "float64":
+        X_arr = np.asarray(X, dtype=np.float64)
+    else:
+        X_arr = np.asarray(X, dtype=np.float32).astype(np.float64)
     nodes_by_id = {n["id"]: n for n in tree["nodes"]}
     root = tree["root_index"]
     n = X_arr.shape[0]
@@ -1328,7 +1372,7 @@ def _route_samples(tree: dict, X) -> dict[int, Any]:
             bin_categories = _bin_categories_for_node(node)
             b2p = np.asarray(list(node["bin_to_partition"]), dtype=np.int64)
             children = list(node["children"])
-            nan_part = int(node.get("nan_prediction_partition", 0))
+            nan_part = _nan_partition(node)
             part_idx = np.empty(rows.size, dtype=np.int64)
             for j, row_i in enumerate(rows):
                 active = _active_onehot_column(X_arr[int(row_i)], feature_cols)
@@ -1346,7 +1390,7 @@ def _route_samples(tree: dict, X) -> dict[int, Any]:
             children = list(node["children"])
 
             values = X_arr[rows, feature]
-            nan_part = int(node.get("nan_prediction_partition", 0))
+            nan_part = _nan_partition(node)
             finite_mask = np.isfinite(values)
             part_idx = np.empty(rows.size, dtype=np.int64)
             if np.any(~finite_mask):
@@ -1372,18 +1416,12 @@ def _compute_layout_leafcounter(
 
     Each visible leaf (or depth-cap-truncated internal node, which renders as
     a draw-leaf) claims the next integer x in DFS left-to-right order; each
-    visible internal node's x = mean of its drawn children's x. y is set
-    from depth and rescaled into the band ``[0.10, 0.88]`` (top 12% reserved
-    for annotations, bottom 10% margin).
+    visible internal node's x = mean of its drawn children's x. x is mapped
+    with side margins so panels and right-hand feature labels do not clip;
+    y is set from depth and rescaled into ``[0.10, 0.88]``.
     """
     nodes_by_id = {n["id"]: n for n in tree["nodes"]}
     root = tree["root_index"]
-
-    def is_draw_leaf(nid: int, depth: int) -> bool:
-        n = nodes_by_id[nid]
-        if n["is_leaf"]:
-            return True
-        return bool(max_depth is not None and depth >= max_depth)
 
     x_int: dict[int, float] = {}
     drawn_depths: dict[int, int] = {}
@@ -1391,7 +1429,7 @@ def _compute_layout_leafcounter(
 
     def visit(nid: int, depth: int) -> float:
         drawn_depths[nid] = depth
-        if is_draw_leaf(nid, depth):
+        if _is_drawn_leaf(nodes_by_id[nid], max_depth):
             xv = float(counter[0])
             counter[0] += 1
             x_int[nid] = xv
@@ -1408,14 +1446,20 @@ def _compute_layout_leafcounter(
     if n_leaves <= 1:
         norm_x = {nid: 0.5 for nid in drawn_depths}
     else:
-        norm_x = {nid: x_int[nid] / (n_leaves - 1) for nid in drawn_depths}
+        x_left = min(0.20, max(0.07, 0.45 / n_leaves))
+        x_right = 1.0 - min(0.20, max(0.12, 0.45 / n_leaves))
+        span_x = x_right - x_left
+        norm_x = {
+            nid: x_left + span_x * (x_int[nid] / (n_leaves - 1))
+            for nid in drawn_depths
+        }
 
     if max_drawn_depth == 0:
         norm_y = {nid: 0.5 for nid in drawn_depths}
     else:
         # Leave headroom at the bottom (10%) so leaf text isn't clipped and
-        # arrows to leaves can land cleanly; small top margin (12%) makes
-        # space for the right-of-panel feature labels.
+        # arrows to leaves can land cleanly; top margin (12%) leaves room
+        # above root panels.
         top, bot = 0.88, 0.10
         norm_y = {
             nid: bot + (top - bot) * (1.0 - drawn_depths[nid] / max_drawn_depth)
@@ -1465,6 +1509,55 @@ def _draw_arrow_edge(
     return patch
 
 
+def _darken_for_text(color: Any, *, max_luminance: float = 0.34) -> tuple[float, float, float]:
+    """Darken light/pastel colors so leaf text stays crisp on white backgrounds."""
+    from matplotlib.colors import to_rgb
+
+    r, g, b = to_rgb(color)
+    h, l, s = colorsys.rgb_to_hls(r, g, b)
+    if s > 0.05:
+        s = max(s, 0.52)
+    l = min(l, 0.40)
+    r, g, b = colorsys.hls_to_rgb(h, l, s)
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if lum > max_luminance:
+        scale = max_luminance / lum
+        r, g, b = r * scale, g * scale, b * scale
+    return (r, g, b)
+
+
+def _thin_tick_labels(
+    ticks: Sequence[float],
+    labels: Sequence[str],
+    x_span: float,
+    panel_width_pts: float,
+    fontsize: int | None,
+    *,
+    keep_last: bool = False,
+) -> list[str]:
+    """Suppress colliding rotated x-tick labels while keeping all tick marks."""
+    if len(ticks) <= 1 or x_span <= 0 or panel_width_pts <= 0:
+        return list(labels)
+    fs = float(fontsize) if isinstance(fontsize, int) else 8.0
+    # At 30° rotation, adjacent parallel labels need ~2.2*fs horizontal pts.
+    min_dx_pts = max(fs * 2.2, 14.0)
+    min_dx_data = (min_dx_pts / panel_width_pts) * x_span
+
+    out = [""] * len(labels)
+    last_kept_idx: int | None = None
+    for i, (t, text) in enumerate(zip(ticks, labels)):
+        is_pinned = keep_last and i == len(ticks) - 1
+        if last_kept_idx is None or t - ticks[last_kept_idx] >= min_dx_data:
+            out[i] = text
+            last_kept_idx = i
+        elif is_pinned:
+            # Always show pinned trailing label (e.g. "NaN"); drop prior colliding label.
+            out[last_kept_idx] = ""
+            out[i] = text
+            last_kept_idx = i
+    return out
+
+
 def _draw_leaf_text(
     host_ax,
     x: float,
@@ -1509,7 +1602,7 @@ def _draw_leaf_text(
         va="center",
         fontsize=fontsize,
         fontweight="bold",
-        color=color,
+        color=_darken_for_text(color),
         transform=host_ax.transAxes,
     )
     artists.append(bold)
@@ -1521,16 +1614,18 @@ def _draw_leaf_text(
         subtitle_parts = [f"n = {node['n_samples']}"]
         if impurity:
             subtitle_parts.append(f"{criterion} = {node['impurity']:.{precision}f}")
-        sub_fontsize = (fontsize - 1) if isinstance(fontsize, int) else None
-        sub = host_ax.text(
-            x,
-            y - 0.025,
+        sub_fontsize = _sub_fontsize(fontsize, 1)
+        base_fs = float(fontsize) if isinstance(fontsize, int) else 10.0
+        sub = host_ax.annotate(
             "\n".join(subtitle_parts),
+            xy=(x, y),
+            xycoords=host_ax.transAxes,
+            xytext=(0, -(base_fs * 0.75 + 3.0)),
+            textcoords="offset points",
             ha="center",
             va="top",
             fontsize=sub_fontsize,
             color="#444444",
-            transform=host_ax.transAxes,
         )
         artists.append(sub)
 
@@ -1549,15 +1644,14 @@ def _annotate_node_samples(
 ) -> Any | None:
     if label == "none":
         return None
-    annot_fs = (fontsize - 2) if isinstance(fontsize, int) else None
     return inset.text(
-        1.0,
-        1.0,
+        0.98,
+        0.96,
         f"n={n_samples}",
         transform=inset.transAxes,
         ha="right",
         va="top",
-        fontsize=annot_fs,
+        fontsize=_sub_fontsize(fontsize, 2),
         color="#444444",
     )
 
@@ -1623,12 +1717,11 @@ def _draw_internal_panel_categorical(
 
     tick_labels = bin_labels[:n_bins]
     inset.set_xlim(0, n_bins)
-    inset.set_ylim(0, 1.05)
+    inset.set_ylim(0, 1.28)
     inset.set_xticks([b + 0.5 for b in range(n_bins)])
-    tick_fs = (fontsize - 2) if isinstance(fontsize, int) else None
     inset.set_xticklabels(
         tick_labels,
-        fontsize=tick_fs,
+        fontsize=_sub_fontsize(fontsize, 2),
         rotation=30,
         ha="right",
     )
@@ -1667,36 +1760,23 @@ def _draw_internal_panel(
 
     n_missing = 0
     if feature_values is not None:
-        finite = np.isfinite(feature_values)
-        n_missing = int(np.count_nonzero(~finite))
-        feature_values = feature_values[finite]
-
-    # Compute panel x extent.
-    if feature_values is not None and len(feature_values):
-        x_min = float(np.min(feature_values))
-        x_max = float(np.max(feature_values))
-    elif thresholds:
-        if len(thresholds) == 1:
-            delta = 1.0
-        else:
-            delta = (thresholds[-1] - thresholds[0]) / (len(thresholds) - 1)
-            if delta <= 0.0:
-                delta = 1.0
-        x_min = thresholds[0] - delta
-        x_max = thresholds[-1] + delta
+        finite_mask = np.isfinite(feature_values)
+        n_missing = int(np.count_nonzero(~finite_mask))
+        finite_vals = feature_values[finite_mask]
     else:
-        x_min, x_max = 0.0, 1.0
-    if x_max <= x_min:
-        x_max = x_min + 1.0
+        finite_vals = np.empty(0, dtype=np.float64)
+
+    x_min, x_max = _axis_extent(finite_vals, thresholds)
 
     slabs = _merge_routing_regions(thresholds, b2p, x_min, x_max)
     for x0, x1, p in slabs:
         inset.axvspan(x0, x1, color=palette[p], alpha=0.5, zorder=0)
 
-    if feature_values is not None and len(feature_values):
+    max_bar_height = 0
+    if finite_vals.size:
         widths = [(x1 - x0) for (x0, x1, _p) in slabs] or [x_max - x_min]
         total = sum(widths) or 1.0
-        alloc = [max(1, round(n_hist_bins * w / total)) for w in widths]
+        alloc = [max(1, round(n_hist_bins * sw / total)) for sw in widths]
         while sum(alloc) > n_hist_bins and any(a > 1 for a in alloc):
             j = max(range(len(alloc)), key=lambda k: (widths[k], alloc[k]))
             if alloc[j] <= 1:
@@ -1709,11 +1789,9 @@ def _draw_internal_panel(
         bin_edges: list[float] = []
         for j, (x0, x1, _p) in enumerate(slabs):
             edges = np.linspace(x0, x1, alloc[j] + 1)
-            if j == 0:
-                bin_edges.extend(edges.tolist())
-            else:
-                bin_edges.extend(edges[1:].tolist())
-        counts, _ = np.histogram(feature_values, bins=bin_edges)
+            bin_edges.extend(edges.tolist() if j == 0 else edges[1:].tolist())
+        counts, _ = np.histogram(finite_vals, bins=bin_edges)
+        max_bar_height = int(counts.max()) if counts.size else 0
         bar_colors: list = []
         for j, (_x0, _x1, p) in enumerate(slabs):
             bar_colors.extend([palette[p]] * alloc[j])
@@ -1731,12 +1809,16 @@ def _draw_internal_panel(
         )
 
     ticks = [x1 for (_x0, x1, _p) in slabs[:-1]]
+    for t in ticks:
+        inset.axvline(
+            t, color="#555555", linestyle="--", linewidth=0.7, alpha=0.65, zorder=2
+        )
     tick_labels = [f"{t:.{precision}f}" for t in ticks]
     x_hi = x_max
     if n_missing:
         span = x_max - x_min
         m0, m1 = x_max + span * 0.04, x_max + span * 0.12
-        color = palette[int(node.get("nan_prediction_partition", 0))]
+        color = palette[_nan_partition(node)]
         inset.axvspan(m0, m1, color=color, alpha=0.5, zorder=0)
         inset.bar(
             (m0 + m1) / 2,
@@ -1747,15 +1829,29 @@ def _draw_internal_panel(
             linewidth=0.3,
             zorder=1,
         )
+        max_bar_height = max(max_bar_height, n_missing)
         ticks.append((m0 + m1) / 2)
         tick_labels.append("NaN")
         x_hi = m1
     inset.set_xlim(x_min, x_hi)
+    if max_bar_height > 0:
+        inset.set_ylim(0, max_bar_height * 1.32)
     if ticks:
         inset.set_xticks(ticks)
-        tick_fs = (fontsize - 2) if isinstance(fontsize, int) else None
-        inset.set_xticklabels(
+        tick_fs = _sub_fontsize(fontsize, 2)
+        fig = host_ax.figure
+        fig_w_in = float(fig.get_figwidth()) if fig is not None else 8.0
+        panel_w_pts = w * fig_w_in * 72.0
+        display_labels = _thin_tick_labels(
+            ticks,
             tick_labels,
+            x_hi - x_min,
+            panel_w_pts,
+            tick_fs,
+            keep_last=bool(n_missing),
+        )
+        inset.set_xticklabels(
+            display_labels,
             fontsize=tick_fs,
             rotation=30,
             ha="right",
@@ -1765,25 +1861,6 @@ def _draw_internal_panel(
     _style_inset_spines(inset)
     annot = _annotate_node_samples(inset, node["n_samples"], fontsize, label)
     return [inset, annot] if annot is not None else [inset]
-
-
-def _pair_axis_label(
-    estimator: Any,
-    axis: dict,
-    feat_names: list[str],
-    *,
-    prefer_logical_name: bool = True,
-) -> str:
-    processed = getattr(estimator, "processed_features_", None)
-    logical = int(axis["logical_feature"])
-    if (
-        prefer_logical_name
-        and processed is not None
-        and processed.logical_names
-        and logical < len(processed.logical_names)
-    ):
-        return str(processed.logical_names[logical])
-    return _category_label_for_columns(axis["columns"], feat_names)
 
 
 def _pair_axis_cells(
@@ -1809,16 +1886,8 @@ def _pair_axis_cells(
             )
         return categorical_cells
     thresholds = _pair_axis_thresholds(node, axis_index)
-    finite = values[np.isfinite(values)] if values is not None else np.array([])
-    if finite.size:
-        lo, hi = float(finite.min()), float(finite.max())
-    elif thresholds:
-        delta = max((thresholds[-1] - thresholds[0]) / max(len(thresholds) - 1, 1), 1.0)
-        lo, hi = thresholds[0] - delta, thresholds[-1] + delta
-    else:
-        lo, hi = 0.0, 1.0
-    if hi <= lo:
-        hi = lo + 1.0
+    finite = values[np.isfinite(values)] if values is not None else np.empty(0)
+    lo, hi = _axis_extent(finite, thresholds)
     edges = [lo, *[t for t in thresholds if lo < t < hi], hi]
     continuous_cells: list[tuple[float, float, object]] = [
         (edges[i], edges[i + 1], (edges[i] + edges[i + 1]) / 2)
@@ -1903,12 +1972,11 @@ def _draw_internal_panel_pair(
     size: tuple[float, float],
     node: dict,
     palette,
-    estimator: Any,
     feat_names: list[str],
+    group_label: Callable[[Sequence[int]], str],
     X_rows: np.ndarray | None,
     fontsize: int | None,
     label: str,
-    prefer_logical_name: bool,
     n_hist_bins: int,
     precision: int,
 ) -> list:
@@ -1931,16 +1999,13 @@ def _draw_internal_panel_pair(
     )
     inset.set_label("pair-heatmap")
     x_axis, y_axis = node["pair_axes"]
-    x_values = (
-        X_rows[:, int(x_axis["columns"][0])]
-        if X_rows is not None and x_axis["kind"] == "continuous"
-        else None
-    )
-    y_values = (
-        X_rows[:, int(y_axis["columns"][0])]
-        if X_rows is not None and y_axis["kind"] == "continuous"
-        else None
-    )
+
+    def _cont_values(axis: dict) -> np.ndarray | None:
+        if X_rows is None or axis["kind"] != "continuous":
+            return None
+        return X_rows[:, int(axis["columns"][0])]
+
+    x_values, y_values = _cont_values(x_axis), _cont_values(y_axis)
     x_has_missing = X_rows is None or any(
         _pair_axis_missing(row, x_axis) for row in X_rows
     )
@@ -1970,9 +2035,58 @@ def _draw_internal_panel_pair(
             )
     inset.set_xlim(x_cells[0][0], x_cells[-1][1])
     inset.set_ylim(y_cells[0][0], y_cells[-1][1])
+
     histogram_axes = []
     if with_histograms:
         assert X_rows is not None
+
+        def _draw_marginal_hist(
+            hist_ax,
+            axis: dict,
+            values: np.ndarray | None,
+            cells: list[tuple[float, float, Any]],
+            has_missing: bool,
+            *,
+            horizontal: bool,
+        ) -> None:
+            counts = _pair_axis_cell_counts(X_rows, axis, cells)
+            bar_fn = hist_ax.barh if horizontal else hist_ax.bar
+            size_kw = "height" if horizontal else "width"
+            if axis["kind"] == "continuous":
+                assert values is not None
+                finite_cells = [cell for cell in cells if cell[2] is not None]
+                finite_values = values[np.isfinite(values)]
+                hist_ax.hist(
+                    finite_values,
+                    bins=n_hist_bins,
+                    range=(finite_cells[0][0], finite_cells[-1][1]),
+                    orientation="horizontal" if horizontal else "vertical",
+                    color="#777777",
+                    alpha=0.65,
+                )
+                if has_missing:
+                    start, end, _ = cells[-1]
+                    bar_fn(
+                        (start + end) / 2,
+                        counts[-1],
+                        **{size_kw: end - start},
+                        color="#777777",
+                        alpha=0.65,
+                    )
+            else:
+                bar_fn(
+                    [(start + end) / 2 for start, end, _ in cells],
+                    counts,
+                    **{size_kw: [end - start for start, end, _ in cells]},
+                    color="#777777",
+                    alpha=0.65,
+                )
+            if horizontal:
+                hist_ax.set_ylim(cells[0][0], cells[-1][1])
+            else:
+                hist_ax.set_xlim(cells[0][0], cells[-1][1])
+            hist_ax.set_axis_off()
+
         x_hist = host_ax.inset_axes(
             [left, bottom + h * 0.82, heatmap_width, h * 0.18],
             transform=host_ax.transAxes,
@@ -1983,128 +2097,46 @@ def _draw_internal_panel_pair(
         )
         x_hist.set_label("pair-x-histogram")
         y_hist.set_label("pair-y-histogram")
-        x_counts = _pair_axis_cell_counts(X_rows, x_axis, x_cells)
-        y_counts = _pair_axis_cell_counts(X_rows, y_axis, y_cells)
-        if x_axis["kind"] == "continuous":
-            assert x_values is not None
-            finite_cells = [cell for cell in x_cells if cell[2] is not None]
-            finite_values = x_values[np.isfinite(x_values)]
-            x_hist.hist(
-                finite_values,
-                bins=n_hist_bins,
-                range=(finite_cells[0][0], finite_cells[-1][1]),
-                color="#777777",
-                alpha=0.65,
-            )
-            if x_has_missing:
-                start, end, _ = x_cells[-1]
-                x_hist.bar(
-                    (start + end) / 2,
-                    x_counts[-1],
-                    width=end - start,
-                    color="#777777",
-                    alpha=0.65,
-                )
-        else:
-            x_hist.bar(
-                [(start + end) / 2 for start, end, _ in x_cells],
-                x_counts,
-                width=[end - start for start, end, _ in x_cells],
-                color="#777777",
-                alpha=0.65,
-            )
-        if y_axis["kind"] == "continuous":
-            assert y_values is not None
-            finite_cells = [cell for cell in y_cells if cell[2] is not None]
-            finite_values = y_values[np.isfinite(y_values)]
-            y_hist.hist(
-                finite_values,
-                bins=n_hist_bins,
-                range=(finite_cells[0][0], finite_cells[-1][1]),
-                orientation="horizontal",
-                color="#777777",
-                alpha=0.65,
-            )
-            if y_has_missing:
-                start, end, _ = y_cells[-1]
-                y_hist.barh(
-                    (start + end) / 2,
-                    y_counts[-1],
-                    height=end - start,
-                    color="#777777",
-                    alpha=0.65,
-                )
-        else:
-            y_hist.barh(
-                [(start + end) / 2 for start, end, _ in y_cells],
-                y_counts,
-                height=[end - start for start, end, _ in y_cells],
-                color="#777777",
-                alpha=0.65,
-            )
-        x_hist.set_xlim(x_cells[0][0], x_cells[-1][1])
-        y_hist.set_ylim(y_cells[0][0], y_cells[-1][1])
-        x_hist.set_axis_off()
-        y_hist.set_axis_off()
+        _draw_marginal_hist(
+            x_hist, x_axis, x_values, x_cells, x_has_missing, horizontal=False
+        )
+        _draw_marginal_hist(
+            y_hist, y_axis, y_values, y_cells, y_has_missing, horizontal=True
+        )
         histogram_axes = [x_hist, y_hist]
-    inset.set_xlabel(
-        _pair_axis_label(
-            estimator, x_axis, feat_names, prefer_logical_name=prefer_logical_name
-        ),
-        fontsize=(fontsize - 1) if isinstance(fontsize, int) else None,
-    )
-    inset.set_ylabel(
-        _pair_axis_label(
-            estimator, y_axis, feat_names, prefer_logical_name=prefer_logical_name
-        ),
-        fontsize=(fontsize - 1) if isinstance(fontsize, int) else None,
-    )
-    if x_axis["kind"] == "categorical":
-        inset.set_xticks([(a + b) / 2 for a, b, _ in x_cells])
-        inset.set_xticklabels(
-            [
-                _column_label(cast(int, v), feat_names) if v is not None else "NaN"
-                for _, _, v in x_cells
-            ],
-            rotation=30,
-            ha="right",
-            fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
-        )
-    else:
-        x_ticks = _pair_switch_boundaries(x_cells, partitions, axis=0)
-        x_labels = [f"{value:.{precision}f}" for value in x_ticks]
-        if x_cells[-1][2] is None:
-            start, end, _ = x_cells[-1]
-            x_ticks.append((start + end) / 2)
-            x_labels.append("NaN")
-        inset.set_xticks(x_ticks)
-        inset.set_xticklabels(
-            x_labels,
-            rotation=30,
-            ha="right",
-            fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
-        )
-    if y_axis["kind"] == "categorical":
-        inset.set_yticks([(a + b) / 2 for a, b, _ in y_cells])
-        inset.set_yticklabels(
-            [
-                _column_label(cast(int, v), feat_names) if v is not None else "NaN"
-                for _, _, v in y_cells
-            ],
-            fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
-        )
-    else:
-        y_ticks = _pair_switch_boundaries(y_cells, partitions, axis=1)
-        y_labels = [f"{value:.{precision}f}" for value in y_ticks]
-        if y_cells[-1][2] is None:
-            start, end, _ = y_cells[-1]
-            y_ticks.append((start + end) / 2)
-            y_labels.append("NaN")
-        inset.set_yticks(y_ticks)
-        inset.set_yticklabels(
-            y_labels,
-            fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
-        )
+
+    label_fs = _sub_fontsize(fontsize, 1)
+    tick_fs = _sub_fontsize(fontsize, 2)
+    inset.set_xlabel(group_label(x_axis["columns"]), fontsize=label_fs)
+    inset.set_ylabel(group_label(y_axis["columns"]), fontsize=label_fs)
+
+    def _axis_ticks(
+        axis: dict, cells: list[tuple[float, float, object]], axis_idx: int
+    ) -> tuple[list[float], list[str]]:
+        if axis["kind"] == "categorical":
+            return (
+                [(a + b) / 2 for a, b, _ in cells],
+                [
+                    _column_label(cast(int, v), feat_names) if v is not None else "NaN"
+                    for _, _, v in cells
+                ],
+            )
+        ticks = _pair_switch_boundaries(cells, partitions, axis=axis_idx)
+        labels = [f"{value:.{precision}f}" for value in ticks]
+        if cells[-1][2] is None:
+            start, end, _ = cells[-1]
+            ticks.append((start + end) / 2)
+            labels.append("NaN")
+        return ticks, labels
+
+    x_ticks, x_labels = _axis_ticks(x_axis, x_cells, 0)
+    inset.set_xticks(x_ticks)
+    inset.set_xticklabels(x_labels, rotation=30, ha="right", fontsize=tick_fs)
+
+    y_ticks, y_labels = _axis_ticks(y_axis, y_cells, 1)
+    inset.set_yticks(y_ticks)
+    inset.set_yticklabels(y_labels, fontsize=tick_fs)
+
     _annotate_node_samples(inset, node["n_samples"], fontsize, label)
     return [inset, *histogram_axes]
 
@@ -2126,7 +2158,7 @@ def plot_tree(
     node_aspect_ratio: float = 2.5,
     n_hist_bins: int = 20,
 ) -> list[Any]:
-    """Render a fitted SGT estimator with matplotlib.
+    """Render a fitted SGT or Literati estimator with matplotlib.
 
     Univariate nodes show their one-dimensional shape function. Bivariate
     nodes show the exact two-dimensional routing heatmap with a missing-value
@@ -2137,7 +2169,7 @@ def plot_tree(
 
     Parameters
     ----------
-    estimator : SGTClassifier or SGTRegressor
+    estimator : SGTClassifier, SGTRegressor, LiteratiClassifier, or LiteratiRegressor
         Fitted estimator to render.
     X : array-like of shape (n_samples, n_features), optional
         Data routed through the tree to draw node histograms (univariate,
@@ -2184,7 +2216,7 @@ def plot_tree(
     list
         Matplotlib artists created by the tree exporter.
     """
-    tree, feat_names, _, resolved_class_names_list = _prepare_export(
+    tree, feat_names, group_label, resolved_class_names_list = _prepare_export(
         estimator,
         feature_names,
         class_names,
@@ -2195,13 +2227,21 @@ def plot_tree(
     X_arr = _validate_X(estimator, X)
     reach: dict[int, Any] = _route_samples(tree, X_arr) if X_arr is not None else {}
 
+    layout = _compute_layout_leafcounter(tree, max_depth)
+    nodes_by_id = {n["id"]: n for n in tree["nodes"]}
+    drawn_ids = set(layout)
+    n_drawn_leaves = (
+        sum(1 for nid in drawn_ids if _is_drawn_leaf(nodes_by_id[nid], max_depth)) or 1
+    )
+    max_drawn_depth = max(
+        (nodes_by_id[nid]["depth"] for nid in drawn_ids), default=0
+    )
+
     if ax is None:
         import matplotlib.pyplot as plt
 
-        n_leaves_est = sum(1 for n in tree["nodes"] if n["is_leaf"]) or 1
-        max_depth_seen = max(n["depth"] for n in tree["nodes"])
-        fig_w = max(n_leaves_est * 1.5, 8.0)
-        fig_h = max((max_depth_seen + 1) * 1.6, 4.0)
+        fig_w = max(n_drawn_leaves * 1.8, 8.0)
+        fig_h = max((max_drawn_depth + 1) * 2.0, 4.5)
         fig, ax = plt.subplots(figsize=(fig_w, fig_h))
     else:
         fig = ax.figure  # type: ignore[assignment]
@@ -2209,33 +2249,24 @@ def plot_tree(
     ax.set_ylim(0, 1)
     ax.set_axis_off()
 
-    layout = _compute_layout_leafcounter(tree, max_depth)
     palette = _build_palette(cmap, tree["num_partitions"])
-
-    is_classifier = isinstance(estimator, SGTClassifier)
+    is_classifier = _is_classifier(estimator)
     resolved_class_names: list[list[str]] | None = (
         resolved_class_names_list if is_classifier else None
     )
 
-    nodes_by_id = {n["id"]: n for n in tree["nodes"]}
-    drawn_ids = set(layout)
-    n_drawn_leaves = sum(
-        1
-        for nid in drawn_ids
-        if nodes_by_id[nid]["is_leaf"]
-        or (max_depth is not None and nodes_by_id[nid]["depth"] >= max_depth)
-    )
-    leaf_w = min(0.10, 0.85 / max(n_drawn_leaves, 1))
+    leaf_w = min(0.14, 0.78 / n_drawn_leaves)
     leaf_h = leaf_w / node_aspect_ratio
-    internal_w = leaf_w * 1.5
-    internal_h = internal_w / node_aspect_ratio
+    internal_w = min(0.22, leaf_w * 1.45)
+    level_dy = (0.88 - 0.10) / max(max_drawn_depth, 1)
+    internal_h = min(level_dy * 0.42, max(internal_w / node_aspect_ratio, 0.085))
 
     def _size_for(nid: int) -> tuple[float, float]:
-        n = nodes_by_id[nid]
-        drawn_as_leaf = n["is_leaf"] or (
-            max_depth is not None and n["depth"] >= max_depth
+        return (
+            (leaf_w, leaf_h)
+            if _is_drawn_leaf(nodes_by_id[nid], max_depth)
+            else (internal_w, internal_h)
         )
-        return (leaf_w, leaf_h) if drawn_as_leaf else (internal_w, internal_h)
 
     artists: list[Any] = []
 
@@ -2253,9 +2284,7 @@ def plot_tree(
     # Edges first, so panels render on top.
     for nid in drawn_ids:
         node = nodes_by_id[nid]
-        if node["is_leaf"]:
-            continue
-        if max_depth is not None and node["depth"] >= max_depth:
+        if _is_drawn_leaf(node, max_depth):
             continue
         parent_pos = layout[nid]
         _pw, ph = _size_for(nid)
@@ -2279,11 +2308,8 @@ def plot_tree(
     for nid in drawn_ids:
         node = nodes_by_id[nid]
         pos = layout[nid]
-        drawn_as_leaf = node["is_leaf"] or (
-            max_depth is not None and node["depth"] >= max_depth
-        )
 
-        if drawn_as_leaf:
+        if _is_drawn_leaf(node, max_depth):
             partition = child_partition_of.get(nid)
             leaf_color = palette[partition] if partition is not None else "#444444"
             text_artists = _draw_leaf_text(
@@ -2319,12 +2345,11 @@ def plot_tree(
                 size=(internal_w, internal_h),
                 node=node,
                 palette=palette,
-                estimator=estimator,
                 feat_names=feat_names,
+                group_label=group_label,
                 X_rows=node_rows,
                 fontsize=fontsize,
                 label=label,
-                prefer_logical_name=feature_names is None,
                 n_hist_bins=n_hist_bins,
                 precision=precision,
             )
@@ -2356,26 +2381,9 @@ def plot_tree(
             )
         artists.extend(panel_artists)
 
-        feat_name = (
-            " × ".join(
-                _pair_axis_label(
-                    estimator,
-                    axis,
-                    feat_names,
-                    prefer_logical_name=feature_names is None,
-                )
-                for axis in node["pair_axes"]
-            )
-            if _is_pair_node(node)
-            else _logical_feature_label(
-                estimator,
-                node,
-                feat_names,
-                prefer_logical_name=feature_names is None,
-            )
-        )
+        feat_name = _node_feature_label(node, feat_names, group_label, pair_sep=" × ")
         feat_text = ax.text(
-            pos[0] + internal_w * 0.55,
+            pos[0] + internal_w * 0.54,
             pos[1],
             feat_name,
             ha="left",

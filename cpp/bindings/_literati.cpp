@@ -90,6 +90,15 @@ struct FlatTree {
     }
 };
 
+struct NodeExportStats {
+    double impurity = 0.0;
+    std::vector<std::size_t> class_counts;       // clf: [n_classes_]
+    std::vector<std::size_t> bin_sample_counts;  // internal: [n_bins]
+    std::vector<std::size_t> bin_class_counts;   // internal + clf: flat [n_bins * n_classes_]
+    std::vector<double> bin_sum_y;               // internal + reg: [n_bins]
+    std::vector<double> bin_sum_y_sq;            // internal + reg: [n_bins]
+};
+
 struct SquaredError {
     std::size_t size = 0;
     long double origin = 0.0;
@@ -906,6 +915,7 @@ public:
             if (tree_.cost != primal_)
                 throw std::logic_error("reconstructed incumbent changed the certified objective");
             compile_flat_tree(tree_);
+            compute_export_stats(root);
             cache_hits_ = cache_.hits();
             cache_stores_ = cache_.stores();
             postprocessing_time_ = std::chrono::duration<double>(
@@ -916,6 +926,7 @@ public:
                 std::chrono::steady_clock::now() - fit_started).count();
             fitted_ = true;
         } catch (...) {
+            export_stats_.clear();
             release_training_memory();
             worker_runtime_ = nullptr;
             throw;
@@ -943,6 +954,30 @@ public:
         int next_id = 0;
         append_tree(tree_, py::none(), py::none(), 0, next_id, result);
         return result;
+    }
+
+    py::dict tree_export() const {
+        require_fitted();
+        py::dict out;
+        out["num_partitions"] = static_cast<std::size_t>(2);
+        out["num_nodes"] = export_stats_.size();
+        out["root_index"] = static_cast<std::size_t>(0);
+        out["num_outputs"] = static_cast<std::size_t>(1);
+        out["criterion"] = regression_ ? "squared_error" : "misclassification";
+        out["input_dtype"] = "float64";
+        if (!regression_) {
+            py::list num_classes;
+            num_classes.append(n_classes_);
+            out["num_classes"] = num_classes;
+            py::list classes_per_output;
+            classes_per_output.append(n_classes_);
+            out["classes_per_output"] = classes_per_output;
+        }
+        py::list nodes;
+        std::size_t next_id = 0;
+        append_tree_export(tree_, 0, next_id, nodes);
+        out["nodes"] = nodes;
+        return out;
     }
 
     double primal() const { require_fitted(); return primal_; }
@@ -1037,6 +1072,89 @@ private:
     void compile_flat_tree(const Tree& root) {
         flat_tree_.clear();
         compile_flat_node(root);
+    }
+
+    void compute_export_stats(const std::vector<std::int32_t>& root_rows) {
+        export_stats_.clear();
+        compute_export_stats_node(tree_, root_rows);
+    }
+
+    void compute_export_stats_node(const Tree& node,
+                                   const std::vector<std::int32_t>& rows) {
+        const std::size_t idx = export_stats_.size();
+        export_stats_.emplace_back();
+
+        const std::size_t n = rows.size();
+        if (!regression_) {
+            std::vector<std::size_t> counts(n_classes_, 0);
+            for (const std::int32_t row : rows) {
+                ++counts[static_cast<std::size_t>(y_[static_cast<std::size_t>(row)])];
+            }
+            std::size_t max_c = 0;
+            for (const std::size_t c : counts) {
+                if (c > max_c) max_c = c;
+            }
+            export_stats_[idx].impurity =
+                (n == 0) ? 0.0 : (1.0 - static_cast<double>(max_c) / static_cast<double>(n));
+            export_stats_[idx].class_counts = std::move(counts);
+        } else {
+            SquaredError se;
+            for (const std::int32_t row : rows) {
+                se.add(targets_[static_cast<std::size_t>(row)]);
+            }
+            export_stats_[idx].impurity =
+                (n == 0) ? 0.0 : (se.squared_error() / static_cast<double>(n));
+        }
+
+        if (node.children.empty()) return;
+
+        const std::size_t n_bins = node.thresholds.size() + 1;
+        std::vector<std::size_t> bin_sample_counts(n_bins, 0);
+        std::vector<std::size_t> bin_class_counts;
+        std::vector<double> bin_sum_y;
+        std::vector<double> bin_sum_y_sq;
+        if (!regression_) {
+            bin_class_counts.assign(n_bins * n_classes_, 0);
+        } else {
+            bin_sum_y.assign(n_bins, 0.0);
+            bin_sum_y_sq.assign(n_bins, 0.0);
+        }
+
+        std::vector<std::int32_t> left_rows;
+        std::vector<std::int32_t> right_rows;
+        left_rows.reserve(node.children[0].sample_count);
+        right_rows.reserve(node.children[1].sample_count);
+
+        const std::size_t feat_offset = static_cast<std::size_t>(node.feature) * n_samples_;
+        for (const std::int32_t row : rows) {
+            const auto r = static_cast<std::size_t>(row);
+            const double val = xt_[feat_offset + r];
+            const std::size_t bin = static_cast<std::size_t>(
+                std::lower_bound(node.thresholds.begin(), node.thresholds.end(), val)
+                - node.thresholds.begin());
+            ++bin_sample_counts[bin];
+            if (!regression_) {
+                const auto cls = static_cast<std::size_t>(y_[r]);
+                ++bin_class_counts[bin * n_classes_ + cls];
+            } else {
+                const double target = targets_[r];
+                bin_sum_y[bin] += target;
+                bin_sum_y_sq[bin] += target * target;
+            }
+            const bool go_left = (bin < node.split.size()) ? (node.split[bin] != 0) : true;
+            (go_left ? left_rows : right_rows).push_back(row);
+        }
+
+        export_stats_[idx].bin_sample_counts = std::move(bin_sample_counts);
+        if (!regression_) {
+            export_stats_[idx].bin_class_counts = std::move(bin_class_counts);
+        } else {
+            export_stats_[idx].bin_sum_y = std::move(bin_sum_y);
+            export_stats_[idx].bin_sum_y_sq = std::move(bin_sum_y_sq);
+        }
+
+        compute_export_stats_node(node.children[0], left_rows);
+        compute_export_stats_node(node.children[1], right_rows);
     }
 
     void release_training_memory() noexcept {
@@ -5183,6 +5301,105 @@ private:
         return id;
     }
 
+    std::size_t append_tree_export(const Tree& tree, int depth,
+                                   std::size_t& next_id, py::list& output) const {
+        const std::size_t id = next_id++;
+        const auto& stats = export_stats_[id];
+        const bool is_leaf = tree.children.empty();
+
+        py::dict d;
+        d["id"] = id;
+        d["depth"] = depth;
+        d["is_leaf"] = is_leaf;
+        d["impurity"] = stats.impurity;
+        d["n_samples"] = tree.sample_count;
+
+        if (!regression_) {
+            py::list cc;
+            py::list row;
+            for (const std::size_t c : stats.class_counts) {
+                row.append(static_cast<double>(c));
+            }
+            cc.append(row);
+            d["class_counts"] = cc;
+        } else {
+            if (is_leaf) {
+                d["value"] = tree.prediction;
+            } else {
+                d["value"] = py::none();
+            }
+        }
+
+        if (is_leaf) {
+            d["feature"] = py::none();
+            d["features"] = py::list();
+            d["thresholds"] = py::list();
+            d["bin_to_partition"] = py::list();
+            d["bin_counts"] = py::list();
+            d["bin_sample_counts"] = py::list();
+            d["children"] = py::list();
+            output.append(d);
+            return id;
+        }
+
+        d["feature"] = tree.feature;
+        py::list feats;
+        feats.append(tree.feature);
+        d["features"] = feats;
+        d["is_categorical"] = false;
+
+        py::list thresholds;
+        for (const double threshold : tree.thresholds) {
+            thresholds.append(threshold);
+        }
+        d["thresholds"] = thresholds;
+
+        const std::size_t n_bins = tree.thresholds.size() + 1;
+        py::list b2p;
+        for (std::size_t b = 0; b < n_bins; ++b) {
+            const int part = (b < tree.split.size() && tree.split[b] != 0) ? 0 : 1;
+            b2p.append(part);
+        }
+        d["bin_to_partition"] = b2p;
+
+        py::list bc;
+        for (std::size_t b = 0; b < n_bins; ++b) {
+            py::list outputs;
+            py::list row;
+            if (!regression_) {
+                for (std::size_t c = 0; c < n_classes_; ++c) {
+                    row.append(static_cast<double>(stats.bin_class_counts[b * n_classes_ + c]));
+                }
+            } else {
+                row.append(stats.bin_sum_y[b]);
+                row.append(stats.bin_sum_y_sq[b]);
+            }
+            outputs.append(row);
+            bc.append(outputs);
+        }
+        d["bin_counts"] = bc;
+
+        py::list bw;
+        py::list bsc;
+        for (std::size_t b = 0; b < n_bins; ++b) {
+            bw.append(static_cast<double>(stats.bin_sample_counts[b]));
+            bsc.append(stats.bin_sample_counts[b]);
+        }
+        d["bin_weights"] = bw;
+        d["bin_sample_counts"] = bsc;
+        d["nan_prediction_partition"] = py::none();
+        d["children"] = py::list();
+        output.append(d);
+
+        const std::size_t left_id = append_tree_export(tree.children[0], depth + 1, next_id, output);
+        const std::size_t right_id = append_tree_export(tree.children[1], depth + 1, next_id, output);
+        py::list children;
+        children.append(left_id);
+        children.append(right_id);
+        d["children"] = children;
+        return id;
+    }
+
     void require_fitted() const {
         if (!fitted_) throw std::invalid_argument("Model not fitted. Call fit() first.");
     }
@@ -5226,6 +5443,7 @@ private:
     std::chrono::steady_clock::time_point search_deadline_;
     Tree tree_;
     FlatTree flat_tree_;
+    std::vector<NodeExportStats> export_stats_;
 };
 
 }  // namespace
@@ -5236,7 +5454,9 @@ PYBIND11_MODULE(_literati, module) {
         .def("predict", &LeafEngine::predict, py::arg("X"), py::arg("check_finite") = true)
         .def("predict_class_indices", &LeafEngine::predict_class_indices,
              py::arg("X"), py::arg("check_finite") = true)
-        .def("export_tree", &LeafEngine::export_tree).def_property_readonly("primal", &LeafEngine::primal)
+        .def("export_tree", &LeafEngine::export_tree)
+        .def("tree_export", &LeafEngine::tree_export)
+        .def_property_readonly("primal", &LeafEngine::primal)
         .def_property_readonly("dual", &LeafEngine::dual).def_property_readonly("depth", &LeafEngine::depth)
         .def_property_readonly("n_leaves", &LeafEngine::n_leaves).def_property_readonly("solved", &LeafEngine::solved)
         .def_property_readonly("cache_hits", &LeafEngine::cache_hits)
