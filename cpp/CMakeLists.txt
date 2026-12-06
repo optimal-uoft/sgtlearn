@@ -200,6 +200,9 @@ foreach (BINDING_SRC ${BINDING_SOURCES})
     endif ()
 endforeach ()
 
+find_package(Threads REQUIRED)
+target_link_libraries(_literati PRIVATE Threads::Threads)
+
 # endregion
 
 # region --- 3. Unit Tests (Catch2) ---
