@@ -48,13 +48,24 @@ struct ShapeBestBranchingState {
   double regularizedGain = -std::numeric_limits<double>::infinity();
   ShapeBranchingResult<std::vector<double>> branching;
   std::vector<double> binWeights;
-  std::vector<std::vector<std::vector<double>>> partitionClassCounts;
   std::vector<std::vector<std::vector<double>>> nestedLeafStats;
-  std::vector<double> partitionWeights;
   std::shared_ptr<const InnerDiscretizerBase> winningDiscretizer;
   /** Column indices into ``X`` used for routing at inference. */
   arma::uvec routingColumnIndices;
   std::vector<size_t> logicalFeatureIndices;
+};
+
+struct UnivariateProxy {
+  size_t logicalIndex = 0;
+  size_t numPartitions = 0;
+  double childImpurity = 0.0;
+  std::vector<size_t> partitions;
+};
+
+struct PairProxy {
+  double score = 0.0;
+  size_t first = 0;
+  size_t second = 0;
 };
 
 void markShapeFunctionNodeAsLeaf(ShapeFunctionNode &node);
@@ -112,9 +123,39 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
     size_t xSubCols = 0, bool hasNanRoutingBin = true);
 
 std::vector<std::vector<size_t>>
-routeSamplesToPartitions(const ShapeFunctionNode &parent, const arma::fmat &X);
+routeSamplesToPartitions(const ShapeFunctionNode &parent);
 
 std::vector<ShapeFunctionNode>
 makeRoutedChildNodes(const ShapeFunctionNode &parent,
                      const std::vector<std::vector<size_t>> &buckets,
                      size_t treeNumPartitions);
+
+/** Append one admissible univariate feature's partition proxy for pair screening. */
+void appendUnivariateProxy(
+    std::vector<UnivariateProxy> &proxies, size_t logicalIdx, size_t xSubCols,
+    const InnerDiscretizer<std::vector<double>> &proxyDisc,
+    const ShapeBranchAssignmentSearchResult &featureBest);
+
+/**
+ * Score all unordered pairs of univariate proxies with ``crossedImpurityFn(i, j)``
+ * and return the top ``pairwiseCandidates`` pairs (tie-broken by feature indices).
+ */
+std::vector<PairProxy> selectTopPairProxies(
+    std::vector<UnivariateProxy> &proxies, size_t pairwiseCandidates,
+    const std::function<double(const UnivariateProxy &, const UnivariateProxy &)> &
+        crossedImpurityFn);
+
+/** Materialize ``RetainedPairCandidate`` metadata from selected ``PairProxy``s. */
+std::vector<RetainedPairCandidate> buildRetainedPairCandidates(
+    const std::vector<PairProxy> &retained,
+    const std::vector<FeatureInfo> &features);
+
+/**
+ * Convert winning per-arity ``ShapeBestBranchingState``s into candidate
+ * ``ShapeFunctionNode`` splits for ``OuterTreeBuilder``.
+ */
+std::vector<ShapeFunctionNode> materializeSplitCandidates(
+    const ShapeFunctionNode &node,
+    std::vector<ShapeBestBranchingState> &candidates,
+    const std::vector<RetainedPairCandidate> &retainedPairCandidates,
+    double outerEps, bool isClassification, bool keepRegressionLeafStats);

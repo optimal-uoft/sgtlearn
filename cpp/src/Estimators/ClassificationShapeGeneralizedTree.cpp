@@ -22,29 +22,13 @@
 
 #include <algorithm>
 #include <armadillo>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
 #include <vector>
-
-namespace classificationInference {
-
-std::vector<size_t>
-argMaxClass(const std::vector<std::vector<double>> &countsByOutput) {
-  std::vector<size_t> preds(countsByOutput.size(), 0);
-  for (size_t o = 0; o < countsByOutput.size(); ++o) {
-    const auto &counts = countsByOutput[o];
-    if (counts.empty())
-      throw std::runtime_error("classification counts cannot be empty");
-    auto it = std::max_element(counts.begin(), counts.end());
-    preds[o] = static_cast<size_t>(std::distance(counts.begin(), it));
-  }
-  return preds;
-}
-
-} // namespace classificationInference
 
 ClassificationShapeGeneralizedTree::ClassificationShapeGeneralizedTree(
     LearningCriterion criterion, std::vector<size_t> numClasses,
@@ -126,19 +110,9 @@ void ClassificationShapeGeneralizedTree::fit(
     const arma::fmat &X, const arma::Mat<size_t> &y,
     const arma::Row<float> &sampleWeights,
     const std::vector<FeatureInfo> &features) {
-
-  if (X.n_cols != y.n_cols)
-    throw std::invalid_argument(
-        "ClassificationShapeGeneralizedTree::fit: X.n_cols must match "
-        "y.n_cols");
-  if (y.n_rows == 0)
-    throw std::invalid_argument(
-        "ClassificationShapeGeneralizedTree::fit: y must have at least one "
-        "output (row)");
-  if (X.n_rows == 0)
-    throw std::invalid_argument(
-        "ClassificationShapeGeneralizedTree::fit: X must have at least one "
-        "feature (row)");
+  constexpr const char *kCaller = "ClassificationShapeGeneralizedTree::fit";
+  ShapeFunctionNode root = prepareFitState(
+      X, y.n_cols, y.n_rows, sampleWeights, features, kCaller);
 
   resolveOutputLayout(static_cast<size_t>(y.n_rows));
 
@@ -148,44 +122,15 @@ void ClassificationShapeGeneralizedTree::fit(
         throw std::invalid_argument(
             "ClassificationShapeGeneralizedTree::fit: label >= numClasses");
 
-  const size_t n = X.n_cols;
-  if (sampleWeights.n_elem != n)
-    throw std::invalid_argument(
-        "ClassificationShapeGeneralizedTree::fit: sample_weights length must "
-        "match number of samples");
-  fitSampleWeights_ = sampleWeights;
-  features_ = features;
-
-  rng_.seed(static_cast<std::mt19937_64::result_type>(random_state_));
-
-  nodes_.clear();
-  childIndices_.clear();
   classCounts.clear();
-
-  fitted_ = false;
-  sumOfNodeImportancesByFeature_.zeros(features.size());
-  totalNodeImportanceSum_ = 0.0;
-  featureImportance_.reset();
-
-  ShapeFunctionNode root;
-  root.height = 0;
-  root.sampleIndices =
-      arma::regspace<arma::uvec>(0, static_cast<arma::uword>(n - 1));
-  root.nodeIndex = 0;
-  root.numPartitions = numPartitions_;
-  root.isLeaf = true;
   classCounts.push_back(fillLeafHistogram(root, y));
   root.score = impurityForClassCounts(classCounts[root.nodeIndex]);
   nodes_.push_back(root);
-
   childIndices_.emplace_back();
-  rootIndex_ = 0;
-
-  const size_t numLogicalFeatures = features_.size();
 
   const auto findBestSplit =
-      [this, &X, &y, numLogicalFeatures](ShapeFunctionNode &node,
-                                         size_t minLeaf, size_t maxPartitions) -> std::vector<ShapeFunctionNode> {
+      [this, &X, &y](ShapeFunctionNode &node,
+                     size_t minLeaf, size_t maxPartitions) -> std::vector<ShapeFunctionNode> {
         const size_t ns = node.sampleIndices.n_elem;
         node.score = impurityForClassCounts(classCounts[node.nodeIndex]);
 
@@ -203,24 +148,13 @@ void ClassificationShapeGeneralizedTree::fit(
         const arma::uvec &subIdx = node.sampleIndices;
         const arma::fmat Xsub = X.cols(subIdx);
         const arma::Mat<size_t> ysub = y.cols(subIdx);
-
-        std::vector<size_t> featurePool(numLogicalFeatures);
-        std::iota(featurePool.begin(), featurePool.end(), 0);
-        const std::vector<size_t> featureSubset = featureBagging_(
-            std::span<const size_t>(featurePool.data(), featurePool.size()),
-            rng_);
+        const std::vector<size_t> featureSubset = sampleFeatureSubset();
 
         const size_t xSubCols = static_cast<size_t>(Xsub.n_cols);
         std::vector<ShapeBestBranchingState> candidates(maxPartitions + 1);
         const arma::Row<float> wsub =
             subSampleWeights(fitSampleWeights_, subIdx);
 
-        struct UnivariateProxy {
-          size_t logicalIndex;
-          size_t numPartitions;
-          double childImpurity;
-          std::vector<size_t> partitions;
-        };
         std::vector<UnivariateProxy> univariateProxies;
         std::vector<RetainedPairCandidate> retainedPairCandidates;
 
@@ -228,9 +162,8 @@ void ClassificationShapeGeneralizedTree::fit(
             [](ShapeBestBranchingState &state,
                const ShapeBranchAssignmentSearchResult &search,
                const std::vector<std::vector<std::vector<double>>> &leafStats) {
+              (void)search;
               state.nestedLeafStats = leafStats;
-              state.partitionClassCounts = search.partitionClassCounts;
-              state.partitionWeights = search.partitionWeights;
             };
 
         for (size_t fi = 0; fi < featureSubset.size(); ++fi) {
@@ -297,78 +230,39 @@ void ClassificationShapeGeneralizedTree::fit(
             continue;
           }
 
-          if (pairwiseCandidates_ > 0) {
-            std::vector<size_t> partitions(xSubCols, 0);
-            const auto &perBin = proxyDisc->inSampleDiscretizations();
-            for (size_t bin = 0; bin < perBin.size(); ++bin)
-              for (size_t sample : perBin[bin])
-                partitions[sample] = featureBest.assignments[bin];
-            univariateProxies.push_back(
-                {logicalIdx, featureBest.chosenK,
-                 featureBest.childImpurity,
-                 std::move(partitions)});
-          }
-
+          if (pairwiseCandidates_ > 0)
+            appendUnivariateProxy(univariateProxies, logicalIdx, xSubCols,
+                                  *proxyDisc, featureBest);
         }
 
         if (pairwiseCandidates_ > 0 && univariateProxies.size() >= 2) {
-          std::sort(univariateProxies.begin(), univariateProxies.end(),
-                    [](const UnivariateProxy &a, const UnivariateProxy &b) {
-                      return a.logicalIndex < b.logicalIndex;
-                    });
-          struct PairProxy {
-            double score;
-            size_t first;
-            size_t second;
-          };
-          std::vector<PairProxy> retained;
-          const auto proxyLess = [](const PairProxy &a, const PairProxy &b) {
-            if (a.score != b.score)
-              return a.score < b.score;
-            if (a.first != b.first)
-              return a.first < b.first;
-            return a.second < b.second;
-          };
           const double totalWeight = arma::accu(wsub);
-          for (size_t i = 0; i + 1 < univariateProxies.size(); ++i) {
-            for (size_t j = i + 1; j < univariateProxies.size(); ++j) {
-              const size_t numCells = univariateProxies[i].numPartitions *
-                                      univariateProxies[j].numPartitions;
-              auto crossed = std::vector<std::vector<std::vector<double>>>(
-                  numCells, makeEmptyHistogram());
-              std::vector<double> crossedWeights(numCells, 0.0);
-              for (size_t sample = 0; sample < xSubCols; ++sample) {
-                const size_t cell =
-                    univariateProxies[i].partitions[sample] *
-                        univariateProxies[j].numPartitions +
-                    univariateProxies[j].partitions[sample];
-                const double w = wsub(sample);
-                crossedWeights[cell] += w;
-                for (size_t o = 0; o < nOutputs_; ++o)
-                  crossed[cell][o][ysub(o, sample)] += w;
-              }
-              double crossedImpurity = 0.0;
-              for (size_t cell = 0; cell < crossed.size(); ++cell)
-                if (totalWeight > 0.0)
-                  crossedImpurity += crossedWeights[cell] / totalWeight *
-                                      impurityForClassCounts(crossed[cell]);
-              retained.push_back(
-                  {crossedImpurity -
-                       std::min(univariateProxies[i].childImpurity,
-                                univariateProxies[j].childImpurity),
-                   univariateProxies[i].logicalIndex,
-                   univariateProxies[j].logicalIndex});
-              std::sort(retained.begin(), retained.end(), proxyLess);
-              if (retained.size() > pairwiseCandidates_)
-                retained.resize(pairwiseCandidates_);
-            }
-          }
+          const auto retained = selectTopPairProxies(
+              univariateProxies, pairwiseCandidates_,
+              [&](const UnivariateProxy &a, const UnivariateProxy &b) {
+                const size_t numCells = a.numPartitions * b.numPartitions;
+                auto crossed = std::vector<std::vector<std::vector<double>>>(
+                    numCells, makeEmptyHistogram());
+                std::vector<double> crossedWeights(numCells, 0.0);
+                for (size_t sample = 0; sample < xSubCols; ++sample) {
+                  const size_t cell =
+                      a.partitions[sample] * b.numPartitions +
+                      b.partitions[sample];
+                  const double w = wsub(sample);
+                  crossedWeights[cell] += w;
+                  for (size_t o = 0; o < nOutputs_; ++o)
+                    crossed[cell][o][ysub(o, sample)] += w;
+                }
+                double crossedImpurity = 0.0;
+                for (size_t cell = 0; cell < crossed.size(); ++cell)
+                  if (totalWeight > 0.0)
+                    crossedImpurity += crossedWeights[cell] / totalWeight *
+                                       impurityForClassCounts(crossed[cell]);
+                return crossedImpurity;
+              });
 
-          retainedPairCandidates.reserve(retained.size());
-          for (const PairProxy &pair : retained)
-            retainedPairCandidates.push_back(
-                {{pair.first, pair.second},
-                 {features_[pair.first], features_[pair.second]}});
+          retainedPairCandidates =
+              buildRetainedPairCandidates(retained, features_);
 
           for (const PairProxy &pair : retained) {
             const FeatureInfo &first = features_[pair.first];
@@ -394,38 +288,15 @@ void ClassificationShapeGeneralizedTree::fit(
           }
         }
 
-        std::vector<ShapeFunctionNode> splits;
-        for (auto &best : candidates) {
-          if (!std::isfinite(best.regularizedGain) ||
-              best.regularizedGain <= outerTreeBuilder_.eps)
-            continue;
-          auto candidate = node;
-          candidate.isLeaf = false;
-          candidate.splitFeatureIndex = best.branching.featureIndex;
-          candidate.logicalFeatureIndices = best.logicalFeatureIndices;
-          candidate.retainedPairCandidates = retainedPairCandidates;
-          candidate.routingFeatures.assign(best.routingColumnIndices.begin(),
-                                      best.routingColumnIndices.end());
-          candidate.innerDiscretizer = best.winningDiscretizer;
-          candidate.binToPartition = std::move(best.branching.binToPartition);
-          candidate.sampleBins = std::move(best.branching.sampleBins);
-          candidate.splitClassCounts = std::move(best.nestedLeafStats);
-          candidate.splitLeafStats.clear();
-          candidate.splitBinWeights = std::move(best.binWeights);
-          candidate.binSampleCounts = std::move(best.branching.leafNumSamples);
-          candidate.numPartitions = best.branching.numPartitionsUsed;
-          candidate.informationGain = best.branching.impurityDecrease;
-          candidate.regularizedGain = best.regularizedGain;
-
-          splits.push_back(std::move(candidate));
-        }
-        return splits;
+        return materializeSplitCandidates(
+            node, candidates, retainedPairCandidates, outerTreeBuilder_.eps,
+            /*isClassification=*/true, /*keepRegressionLeafStats=*/false);
       };
 
   const auto makeChildren =
-      [this, &X](const ShapeFunctionNode &parent)
+      [this](const ShapeFunctionNode &parent)
           -> std::vector<ShapeFunctionNode> {
-        const auto buckets = routeSamplesToPartitions(parent, X);
+        const auto buckets = routeSamplesToPartitions(parent);
         const auto &binStats = parent.splitClassCounts;
         if (binStats.size() != parent.binToPartition.size())
           throw std::runtime_error(
@@ -461,60 +332,136 @@ void ClassificationShapeGeneralizedTree::fit(
       });
 
   finalizeFit();
+  refreshLeafCaches();
+}
+
+void ClassificationShapeGeneralizedTree::refreshLeafCaches() {
+  const size_t nNodes = nodes_.size();
+  leafArgMax_.assign(nNodes * nOutputs_, 0);
+  leafProba_.resize(nOutputs_);
+  for (size_t o = 0; o < nOutputs_; ++o)
+    leafProba_[o].assign(nNodes * classesPerOutput_[o], 0.0f);
+
+  for (size_t ni = 0; ni < nNodes && ni < classCounts.size(); ++ni) {
+    const auto &h = classCounts[ni];
+    for (size_t o = 0; o < nOutputs_ && o < h.size(); ++o) {
+      const auto &counts = h[o];
+      if (!counts.empty())
+        leafArgMax_[ni * nOutputs_ + o] = Criterion::argMax(counts);
+      const size_t K = classesPerOutput_[o];
+      float *dst = leafProba_[o].data() + ni * K;
+      const float uniform = K > 0 ? 1.f / static_cast<float>(K) : 0.f;
+      double sum = 0.0;
+      for (size_t c = 0; c < K; ++c)
+        sum += (c < counts.size()) ? counts[c] : 0.0;
+      if (sum <= 0.0) {
+        std::fill(dst, dst + K, uniform);
+      } else {
+        for (size_t c = 0; c < K; ++c) {
+          const double cnt = (c < counts.size()) ? counts[c] : 0.0;
+          dst[c] = static_cast<float>(cnt / sum);
+        }
+      }
+    }
+  }
+}
+
+void ClassificationShapeGeneralizedTree::predictInto(const arma::fmat &X,
+                                                     size_t *out) const {
+  constexpr const char *kCaller =
+      "ClassificationShapeGeneralizedTree::predict";
+  validateInputForPredict(X, kCaller);
+
+  const size_t n_samples = X.n_cols;
+  if (n_samples == 0)
+    return;
+
+  const size_t *argMaxPtr = leafArgMax_.data();
+  if (nOutputs_ == 1) {
+    for (size_t s = 0; s < n_samples; ++s) {
+      const arma::uword col = static_cast<arma::uword>(s);
+      const size_t leafIdx =
+          routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+      out[s] = argMaxPtr[leafIdx];
+    }
+  } else {
+    const size_t nOut = nOutputs_;
+    const size_t rowBytes = nOut * sizeof(size_t);
+    for (size_t s = 0; s < n_samples; ++s) {
+      const arma::uword col = static_cast<arma::uword>(s);
+      const size_t leafIdx =
+          routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+      std::memcpy(out + s * nOut, argMaxPtr + leafIdx * nOut, rowBytes);
+    }
+  }
 }
 
 arma::Mat<size_t>
 ClassificationShapeGeneralizedTree::predict(const arma::fmat &X) const {
   constexpr const char *kCaller =
       "ClassificationShapeGeneralizedTree::predict";
-  validateFittedForPredict(kCaller);
+  validateInputForPredict(X, kCaller);
+
+  arma::Mat<size_t> yhat(nOutputs_, X.n_cols);
+  predictInto(X, yhat.memptr());
+  return yhat;
+}
+
+void ClassificationShapeGeneralizedTree::predictProbaInto(
+    const arma::fmat &X, const std::vector<float *> &outPtrs) const {
+  constexpr const char *kCaller =
+      "ClassificationShapeGeneralizedTree::predictProba";
+  validateInputForPredict(X, kCaller);
+  if (outPtrs.size() != nOutputs_)
+    throw std::invalid_argument(
+        "ClassificationShapeGeneralizedTree::predictProbaInto: output buffer "
+        "count mismatch");
 
   const size_t n_samples = X.n_cols;
-  arma::Mat<size_t> yhat(nOutputs_, n_samples);
+  if (n_samples == 0)
+    return;
 
-  for (size_t s = 0; s < n_samples; ++s) {
-    const auto &leaf =
-        routeSampleToLeaf(X, static_cast<arma::uword>(s), kCaller);
-    const auto predictions =
-        classificationInference::argMaxClass(classCounts[leaf.nodeIndex]);
-    yhat.col(static_cast<arma::uword>(s)) = arma::Col<size_t>(predictions);
+  if (nOutputs_ == 1) {
+    const size_t K = classesPerOutput_[0];
+    const size_t rowBytes = K * sizeof(float);
+    const float *probaTable = leafProba_[0].data();
+    float *dst = outPtrs[0];
+    for (size_t s = 0; s < n_samples; ++s) {
+      const arma::uword col = static_cast<arma::uword>(s);
+      const size_t leafIdx =
+          routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+      std::memcpy(dst + s * K, probaTable + leafIdx * K, rowBytes);
+    }
+  } else {
+    const size_t nOut = nOutputs_;
+    for (size_t s = 0; s < n_samples; ++s) {
+      const arma::uword col = static_cast<arma::uword>(s);
+      const size_t leafIdx =
+          routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+      for (size_t o = 0; o < nOut; ++o) {
+        const size_t K = classesPerOutput_[o];
+        std::memcpy(outPtrs[o] + s * K,
+                    leafProba_[o].data() + leafIdx * K, K * sizeof(float));
+      }
+    }
   }
-  return yhat;
 }
 
 std::vector<arma::fmat>
 ClassificationShapeGeneralizedTree::predictProba(const arma::fmat &X) const {
   constexpr const char *kCaller =
       "ClassificationShapeGeneralizedTree::predictProba";
-  validateFittedForPredict(kCaller);
+  validateInputForPredict(X, kCaller);
 
   const size_t n_samples = X.n_cols;
   std::vector<arma::fmat> probas;
+  std::vector<float *> outPtrs;
   probas.reserve(nOutputs_);
-  for (size_t o = 0; o < nOutputs_; ++o)
+  outPtrs.reserve(nOutputs_);
+  for (size_t o = 0; o < nOutputs_; ++o) {
     probas.emplace_back(classesPerOutput_[o], n_samples);
-
-  for (size_t s = 0; s < n_samples; ++s) {
-    const auto &leaf =
-        routeSampleToLeaf(X, static_cast<arma::uword>(s), kCaller);
-    const auto &h = classCounts[leaf.nodeIndex];
-    for (size_t o = 0; o < nOutputs_; ++o) {
-      const size_t K = classesPerOutput_[o];
-      const float uniform = K > 0 ? 1.f / static_cast<float>(K) : 0.f;
-      double sum = 0.0;
-      for (size_t c = 0; c < K; ++c)
-        sum += (c < h[o].size()) ? h[o][c] : 0.0;
-      if (sum <= 0.0) {
-        probas[o].col(s).fill(uniform);
-      } else {
-        for (size_t c = 0; c < K; ++c) {
-          const double cnt = (c < h[o].size()) ? h[o][c] : 0.0;
-          probas[o](static_cast<arma::uword>(c),
-                    static_cast<arma::uword>(s)) =
-              static_cast<float>(cnt / sum);
-        }
-      }
-    }
+    outPtrs.push_back(probas.back().memptr());
   }
+  predictProbaInto(X, outPtrs);
   return probas;
 }

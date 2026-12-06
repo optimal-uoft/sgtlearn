@@ -5,6 +5,7 @@
 #include <cstddef>
 #include "algorithms/TAO/TaoObjective.h"
 
+#include "Criterion.h"
 #include "algorithms/missing_values.h"
 
 #include <algorithm>
@@ -34,11 +35,6 @@ double TaoObjective::careWeight(size_t i) const {
   if (care_.careWeights.empty())
     return 1.0;
   return care_.careWeights[i];
-}
-
-size_t TaoObjective::argMax(const std::vector<double> &counts) {
-  return static_cast<size_t>(std::distance(
-      counts.begin(), std::max_element(counts.begin(), counts.end())));
 }
 
 double TaoObjective::meanReward(double rewardSum) const {
@@ -121,7 +117,7 @@ double TaoObjective::scoreDiscretizer(
   binToPartitionOut.resize(nBins);
   for (size_t b = 0; b < nBins; ++b)
     binToPartitionOut[b] =
-        binWeight[b] > 0.0 ? argMax(binReward[b]) : care_.dummyChild;
+        binWeight[b] > 0.0 ? Criterion::argMax(binReward[b]) : care_.dummyChild;
 
   return penalizedScore(rewardSumForBins(bins, binToPartitionOut),
                         complexityScale);
@@ -186,7 +182,7 @@ TaoObjective::bestThresholdCut(size_t feature, size_t minLeafSize) const {
       break;
     // Same tie rule as Splitter::findBestSplit, so a depth-1 discretizer
     // trained on the two sides reproduces this cut.
-    if (finite[j].first <= prevValue + static_cast<float>(1e-7))
+    if (!missing_values::is_distinct_split_value(prevValue, finite[j].first))
       continue;
     const double leftTo0 = left0 + (total1 - left1);
     const double leftTo1 = left1 + (total0 - left0);

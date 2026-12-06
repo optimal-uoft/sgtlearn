@@ -83,6 +83,9 @@ public:
       ShapeFunctionNode &node,
       const std::vector<arma::uword> &samples) = 0;
 
+  /** Recompile the underlying tree's flat inference plan after router edits. */
+  void compileInferencePlan() { tree_.compileInferencePlan(); }
+
 protected:
   /** Per-child rewards for one sample at an internal node. */
   virtual void childRewards(const std::vector<size_t> &childLeaves,
@@ -95,9 +98,6 @@ protected:
    * child strictly better than the worst reward at full sample weight.
    */
   virtual bool careSetKeepsOnlyBest() const { return false; }
-
-  /** Index of the largest entry in ``counts`` (ties: first max wins). */
-  static size_t argMax(const std::vector<double> &counts);
 
   /** Follow routing from ``startNode`` until a leaf is reached for ``col``. */
   size_t walkToLeaf(size_t startNode, arma::uword col) const;

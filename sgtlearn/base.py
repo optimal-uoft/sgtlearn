@@ -25,9 +25,7 @@ from sgtlearn._multioutput import (
     as_native_float32,
     as_output_matrix,
     encode_classification_targets,
-    label_encoders_as_list,
     native_y_array,
-    squeeze_outputs,
     unwrap_classifier_public_attrs,
 )
 from sgtlearn._weights import (
@@ -87,6 +85,91 @@ def _as_native_y(y: Any) -> np.ndarray:
     The ``y`` counterpart of :func:`_as_native_X`.
     """
     return native_y_array(as_native_float32(y, "y"), dtype=np.float32)
+
+
+def _validate_predict_X(
+    est: Any, X: Any, *, attributes: tuple[str, ...]
+) -> np.ndarray:
+    """Validate fitted state and ``X`` in a single ``float32`` C-order pass."""
+    check_is_fitted(est, attributes=attributes)
+    with np.errstate(over="ignore"):
+        X32 = check_array(
+            X,
+            accept_sparse=False,
+            dtype=np.float32,
+            order="C",
+            ensure_all_finite="allow-nan",
+        )
+    if X32.shape[1] != est.n_features_in_:
+        raise ValueError(
+            f"X has {X32.shape[1]} features, but {type(est).__name__} is "
+            f"expecting {est.n_features_in_} features as in fit."
+        )
+    return X32
+
+
+def _resolve_classification_sample_weight(
+    sample_weight: Any,
+    y_enc: np.ndarray,
+    class_weight: Any,
+    classes: Any,
+    n_samples: int,
+) -> np.ndarray | None:
+    if class_weight is not None:
+        return effective_sample_weight_classification(
+            sample_weight, y_enc, class_weight, classes
+        )
+    return normalize_sample_weight(sample_weight, n_samples)
+
+
+def _validate_classification_X_y(
+    X: Any,
+    y: Any,
+    sample_weight: Any,
+    *,
+    class_weight: Any,
+    estimator_name: str,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+    list[Any],
+    list[np.ndarray],
+    list[int],
+    np.ndarray | None,
+]:
+    with np.errstate(over="ignore"):
+        X32, y_out = check_X_y(
+            X,
+            y,
+            accept_sparse=False,
+            dtype=np.float32,
+            order="C",
+            ensure_all_finite="allow-nan",
+            multi_output=True,
+        )
+    y_enc, encoders, classes_list, n_classes_list = encode_classification_targets(y_out)
+    if any(k < 2 for k in n_classes_list):
+        raise ValueError(f"{estimator_name} requires at least two classes per output.")
+    sw = _resolve_classification_sample_weight(
+        sample_weight, y_enc, class_weight, classes_list, X32.shape[0]
+    )
+    return X32, y_out, y_enc, encoders, classes_list, n_classes_list, sw
+
+
+def _check_regression_X_y(X: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
+    X_arr, y_arr = check_X_y(
+        X,
+        y,
+        accept_sparse=False,
+        dtype=np.float64,
+        ensure_all_finite="allow-nan",
+        y_numeric=True,
+        multi_output=True,
+    )
+    if np.isnan(np.asarray(y_arr, dtype=np.float64)).any():
+        raise ValueError("Input y contains NaN.")
+    return X_arr, y_arr
 
 
 def _configure_processed_features(
@@ -181,6 +264,51 @@ class BaseShapeCART(BaseEstimator):
 
     _tao_refined_: bool = False
 
+    def __init__(
+        self,
+        *,
+        criterion: str,
+        num_partitions: int,
+        max_depth: int | None,
+        max_leaf_nodes: int | None,
+        min_samples_leaf: int,
+        min_impurity_decrease: float,
+        inner_max_depth: int | None,
+        inner_max_leaf_nodes: int,
+        inner_min_samples_leaf: int,
+        inner_min_impurity_decrease: float,
+        coordinate_descent_max_iters: int,
+        coordinate_descent_patience: int,
+        random_state: int | None,
+        max_features: float | str | None,
+        pairwise_candidates: float,
+        pairwise_penalty: float,
+        branching_penalty: float,
+        tao_n_runs: int,
+        tao_lambda: float,
+        tao_pair_scale: float,
+    ) -> None:
+        self.criterion = criterion
+        self.num_partitions = num_partitions
+        self.max_depth = max_depth
+        self.max_leaf_nodes = max_leaf_nodes
+        self.min_samples_leaf = min_samples_leaf
+        self.min_impurity_decrease = min_impurity_decrease
+        self.inner_max_depth = inner_max_depth
+        self.inner_max_leaf_nodes = inner_max_leaf_nodes
+        self.inner_min_samples_leaf = inner_min_samples_leaf
+        self.inner_min_impurity_decrease = inner_min_impurity_decrease
+        self.coordinate_descent_max_iters = coordinate_descent_max_iters
+        self.coordinate_descent_patience = coordinate_descent_patience
+        self.random_state = random_state
+        self.max_features = max_features
+        self.pairwise_candidates = pairwise_candidates
+        self.pairwise_penalty = pairwise_penalty
+        self.branching_penalty = branching_penalty
+        self.tao_n_runs = tao_n_runs
+        self.tao_lambda = tao_lambda
+        self.tao_pair_scale = tao_pair_scale
+
     def _prepare_fit_config(
         self,
         n_features: int,
@@ -188,7 +316,7 @@ class BaseShapeCART(BaseEstimator):
         feature_dict: Mapping[int | str, Sequence[int | str]] | None,
         processed_features: ProcessedFeatures | None,
         column_names: list[str] | None,
-    ) -> tuple[ProcessedFeatures, int, float, int, tuple[Any, ...]]:
+    ) -> tuple[ProcessedFeatures, float, int, tuple[Any, ...]]:
         """Validate shared hyperparameters and build native constructor tail args."""
         resolved_features = _configure_processed_features(
             n_features,
@@ -237,7 +365,6 @@ class BaseShapeCART(BaseEstimator):
         )
         return (
             resolved_features,
-            resolved_pairwise,
             tao_pair_scale,
             tao_n_runs,
             native_args,
@@ -289,16 +416,10 @@ class BaseShapeCART(BaseEstimator):
     def _validate_predict_X(
         self, X: np.ndarray, *, attributes: tuple[str, ...] = ("_est",)
     ) -> np.ndarray:
-        check_is_fitted(self, attributes=attributes)
-        X_arr = check_array(
-            X, accept_sparse=False, dtype=np.float64, ensure_all_finite="allow-nan"
-        )
-        if X_arr.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {X_arr.shape[1]} features, but {type(self).__name__} is "
-                f"expecting {self.n_features_in_} features as in fit."
-            )
-        return _as_native_X(X_arr)
+        return _validate_predict_X(self, X, attributes=attributes)
+
+    def _raw_feature_importances(self) -> np.ndarray:
+        return np.asarray(self._est.feature_importance, dtype=np.float64).ravel()
 
     @property
     def feature_importances_(self) -> np.ndarray:
@@ -324,7 +445,7 @@ class BaseShapeCART(BaseEstimator):
                 UserWarning,
                 stacklevel=2,
             )
-        return np.asarray(self._est.feature_importance, dtype=np.float64).ravel()
+        return self._raw_feature_importances()
 
     @property
     def processed_features_(self) -> ProcessedFeatures:
@@ -390,8 +511,11 @@ def _renormalize_proba(proba: Any) -> np.ndarray:
     The cast alone leaves row sums ~1e-8 from one; rows summing to zero
     (zero-weight leaves) are left unchanged.
     """
-    p = np.asarray(proba, dtype=np.float64)
+    p = np.array(proba, dtype=np.float64, copy=True)
     sums = p.sum(axis=1, keepdims=True)
+    if sums.all():
+        p /= sums
+        return p
     return np.divide(p, sums, out=p, where=sums > 0)
 
 
@@ -592,28 +716,29 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         tao_pair_scale: float = 2.0,
     ) -> None:
         """Store hyperparameters; training happens in :meth:`fit`."""
-        self.criterion = criterion
-        self.num_partitions = num_partitions
-        self.max_depth = max_depth
-        self.max_leaf_nodes = max_leaf_nodes
-        self.min_samples_leaf = min_samples_leaf
-        self.min_impurity_decrease = min_impurity_decrease
-        self.inner_max_depth = inner_max_depth
-        self.inner_max_leaf_nodes = inner_max_leaf_nodes
-        self.inner_min_samples_leaf = inner_min_samples_leaf
-        self.inner_min_impurity_decrease = inner_min_impurity_decrease
-        self.coordinate_descent_max_iters = coordinate_descent_max_iters
-        self.coordinate_descent_patience = coordinate_descent_patience
-        self.random_state = random_state
-        self.max_features = max_features
-        self.pairwise_candidates = pairwise_candidates
-        self.pairwise_penalty = pairwise_penalty
-        self.branching_penalty = branching_penalty
         self.class_weight = class_weight
-
-        self.tao_n_runs = tao_n_runs
-        self.tao_lambda = tao_lambda
-        self.tao_pair_scale = tao_pair_scale
+        super().__init__(
+            criterion=criterion,
+            num_partitions=num_partitions,
+            max_depth=max_depth,
+            max_leaf_nodes=max_leaf_nodes,
+            min_samples_leaf=min_samples_leaf,
+            min_impurity_decrease=min_impurity_decrease,
+            inner_max_depth=inner_max_depth,
+            inner_max_leaf_nodes=inner_max_leaf_nodes,
+            inner_min_samples_leaf=inner_min_samples_leaf,
+            inner_min_impurity_decrease=inner_min_impurity_decrease,
+            coordinate_descent_max_iters=coordinate_descent_max_iters,
+            coordinate_descent_patience=coordinate_descent_patience,
+            random_state=random_state,
+            max_features=max_features,
+            pairwise_candidates=pairwise_candidates,
+            pairwise_penalty=pairwise_penalty,
+            branching_penalty=branching_penalty,
+            tao_n_runs=tao_n_runs,
+            tao_lambda=tao_lambda,
+            tao_pair_scale=tao_pair_scale,
+        )
 
     def fit(
         self,
@@ -660,23 +785,16 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         # tree is trained (and is restored if TAO then fails), so a rejected
         # refit leaves a fitted model intact.
         if check_input:
-            X, y = check_X_y(
-                X,
-                y,
-                accept_sparse=False,
-                dtype=np.float64,
-                ensure_all_finite="allow-nan",
-                multi_output=True,
-            )
-            X32 = _as_native_X(X)
-            y_enc, encoders, classes_list, n_classes_list = (
-                encode_classification_targets(y)
+            X32, y, y_enc, encoders, classes_list, n_classes_list, sw = (
+                _validate_classification_X_y(
+                    X,
+                    y,
+                    sample_weight,
+                    class_weight=self.class_weight,
+                    estimator_name="SGTClassifier",
+                )
             )
             n_outputs = y_enc.shape[1]
-            if any(k < 2 for k in n_classes_list):
-                raise ValueError(
-                    "SGTClassifier requires at least two classes per output."
-                )
         else:
             preset_classes = getattr(self, "classes_", None)
             preset_n_classes = getattr(self, "n_classes_", None)
@@ -685,8 +803,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
                     "SGTClassifier.fit(check_input=False) requires classes_ and "
                     "n_classes_ to be set by the caller before fit."
                 )
-            X = np.asarray(X)
-            X32 = _as_native_X(X)
+            X32 = _as_native_X(np.asarray(X))
             y2, n_outputs = as_output_matrix(y)
             if n_outputs == 1 and not isinstance(preset_classes, (list, tuple)):
                 preset = [_IdentityLabelEncoder(np.asarray(preset_classes))]
@@ -709,23 +826,18 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             y_enc, encoders, classes_list, n_classes_list = (
                 encode_classification_targets(y2, encoders=preset)
             )
-            if y_enc.shape[0] != X.shape[0]:
+            if y_enc.shape[0] != X32.shape[0]:
                 raise ValueError("X and y must have the same number of samples.")
+            sw = _resolve_classification_sample_weight(
+                sample_weight, y_enc, self.class_weight, classes_list, X32.shape[0]
+            )
         le, classes, n_classes = unwrap_classifier_public_attrs(
             encoders, classes_list, n_classes_list, n_outputs
         )
 
-        if self.class_weight is not None:
-            sw: np.ndarray | None = effective_sample_weight_classification(
-                sample_weight, y_enc, self.class_weight, classes_list
-            )
-        else:
-            sw = normalize_sample_weight(sample_weight, X.shape[0])
-
-        n_features = X.shape[1]
+        n_features = X32.shape[1]
         (
             resolved_features,
-            _,
             tao_pair_scale,
             tao_n_runs,
             native_args,
@@ -764,14 +876,12 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predict class labels (via the fitted label encoder)."""
         X32 = self._validate_predict_X(X, attributes=("_est", "_le"))
-        preds = np.asarray(self._est.predict(X32))
-        encoders = label_encoders_as_list(self._le, self.n_outputs_)
-        if preds.ndim == 1:
-            preds = preds.reshape(-1, 1)
-        cols = [
-            encoders[o].inverse_transform(preds[:, o]) for o in range(self.n_outputs_)
-        ]
-        return squeeze_outputs(np.column_stack(cols), self.n_outputs_)
+        preds = np.asarray(self._est.predict(X32), dtype=np.intp)
+        if self.n_outputs_ == 1:
+            return self.classes_[preds.ravel()]
+        return np.column_stack(
+            [self.classes_[o][preds[:, o]] for o in range(self.n_outputs_)]
+        )
 
     def _predict_proba_native(self, X32: np.ndarray) -> Any:
         proba = self._est.predict_proba(X32)
@@ -788,17 +898,6 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         """
         X32 = self._validate_predict_X(X, attributes=("_est", "_le"))
         return self._predict_proba_native(X32)
-
-    def tree_export(self) -> dict:
-        """Return a flat dict snapshot of the fitted tree.
-
-        Consumed by :func:`~sgtlearn.plot_tree` and :func:`~sgtlearn.export_text`.
-        Keys: ``num_partitions``, ``num_nodes``, ``root_index``, ``num_classes`` (one
-        entry per output), ``num_outputs``, ``classes_per_output``,
-        ``criterion``, ``nodes`` (list of per-node dicts).
-        """
-        check_is_fitted(self, attributes=("_est", "_le"))
-        return super().tree_export()
 
 
 class SGTRegressor(RegressorMixin, BaseShapeCART):
@@ -980,26 +1079,28 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         tao_lambda: float = 0.0001,
         tao_pair_scale: float = 2.0,
     ) -> None:
-        self.criterion = criterion
-        self.num_partitions = num_partitions
-        self.max_depth = max_depth
-        self.max_leaf_nodes = max_leaf_nodes
-        self.min_samples_leaf = min_samples_leaf
-        self.min_impurity_decrease = min_impurity_decrease
-        self.inner_max_depth = inner_max_depth
-        self.inner_max_leaf_nodes = inner_max_leaf_nodes
-        self.inner_min_samples_leaf = inner_min_samples_leaf
-        self.inner_min_impurity_decrease = inner_min_impurity_decrease
-        self.coordinate_descent_max_iters = coordinate_descent_max_iters
-        self.coordinate_descent_patience = coordinate_descent_patience
-        self.random_state = random_state
-        self.max_features = max_features
-        self.pairwise_candidates = pairwise_candidates
-        self.pairwise_penalty = pairwise_penalty
-        self.branching_penalty = branching_penalty
-        self.tao_n_runs = tao_n_runs
-        self.tao_lambda = tao_lambda
-        self.tao_pair_scale = tao_pair_scale
+        super().__init__(
+            criterion=criterion,
+            num_partitions=num_partitions,
+            max_depth=max_depth,
+            max_leaf_nodes=max_leaf_nodes,
+            min_samples_leaf=min_samples_leaf,
+            min_impurity_decrease=min_impurity_decrease,
+            inner_max_depth=inner_max_depth,
+            inner_max_leaf_nodes=inner_max_leaf_nodes,
+            inner_min_samples_leaf=inner_min_samples_leaf,
+            inner_min_impurity_decrease=inner_min_impurity_decrease,
+            coordinate_descent_max_iters=coordinate_descent_max_iters,
+            coordinate_descent_patience=coordinate_descent_patience,
+            random_state=random_state,
+            max_features=max_features,
+            pairwise_candidates=pairwise_candidates,
+            pairwise_penalty=pairwise_penalty,
+            branching_penalty=branching_penalty,
+            tao_n_runs=tao_n_runs,
+            tao_lambda=tao_lambda,
+            tao_pair_scale=tao_pair_scale,
+        )
 
     def fit(
         self,
@@ -1043,27 +1144,16 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         # tree is trained (and is restored if TAO then fails), so a rejected
         # refit leaves a fitted model intact.
         if check_input:
-            X, y = check_X_y(
-                X,
-                y,
-                accept_sparse=False,
-                dtype=np.float64,
-                ensure_all_finite="allow-nan",
-                y_numeric=True,
-                multi_output=True,
-            )
-            if np.isnan(np.asarray(y, dtype=np.float64)).any():
-                raise ValueError("Input y contains NaN.")
+            X, y = _check_regression_X_y(X, y)
         X32 = _as_native_X(X)
         y2, n_outputs = as_output_matrix(np.asarray(y))
         _as_native_y(y2)  # Preserve native-range validation before scaling.
-        sw = normalize_sample_weight(sample_weight, X.shape[0])
+        sw = normalize_sample_weight(sample_weight, X32.shape[0])
         target_scaler = StandardScaler().fit(y2, sample_weight=sw)
         y32 = _as_native_y(target_scaler.transform(y2))
-        n_features = X.shape[1]
+        n_features = X32.shape[1]
         (
             resolved_features,
-            _,
             tao_pair_scale,
             tao_n_runs,
             native_args,
@@ -1094,13 +1184,21 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         )
         return self
 
+    def _predict_native_2d(self, X32: np.ndarray) -> np.ndarray:
+        preds = np.array(self._est.predict(X32), dtype=np.float64, copy=True)
+        if preds.ndim == 1:
+            preds = preds.reshape(-1, self.n_outputs_)
+        scaler = getattr(self, "_target_scaler", None)
+        if scaler is not None:
+            if scaler.scale_ is not None:
+                preds *= scaler.scale_
+            if scaler.mean_ is not None:
+                preds += scaler.mean_
+        return preds
+
     def _predict_native(self, X32: np.ndarray) -> np.ndarray:
-        preds = np.asarray(self._est.predict(X32), dtype=np.float64)
-        if hasattr(self, "_target_scaler"):
-            preds = self._target_scaler.inverse_transform(
-                preds.reshape(-1, self.n_outputs_)
-            )
-        return squeeze_outputs(preds, self.n_outputs_)
+        preds = self._predict_native_2d(X32)
+        return preds.reshape(-1) if self.n_outputs_ == 1 else preds
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predict regression targets for ``X``.

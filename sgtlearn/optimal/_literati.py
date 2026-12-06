@@ -90,8 +90,6 @@ class _BaseLiterati(BaseEstimator):
     def _fit(self, X, y, *, regression):
         self._validate_search_params()
         candidates = self._candidate_counts()
-        if hasattr(self, "_engine_"):
-            del self._engine_
         X, y = validate_data(
             self, X, y, dtype=np.float64, order="C", y_numeric=regression
         )
@@ -143,7 +141,7 @@ class _BaseLiterati(BaseEstimator):
     def _predict(self, X):
         check_is_fitted(self)
         X = validate_data(self, X, reset=False, dtype=np.float64, order="C")
-        return self._engine_.predict(X)
+        return self._engine_.predict(X, False)
 
     def get_depth(self):
         """Return the depth of the incumbent tree."""
@@ -200,7 +198,9 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
 
     def predict(self, X):
         """Predict class labels."""
-        encoded = self._predict(X).astype(np.intp)
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False, dtype=np.float64, order="C")
+        encoded = self._engine_.predict_class_indices(X, False)
         return self.classes_[encoded]
 
     def export_tree(self):

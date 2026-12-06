@@ -12,7 +12,7 @@ import numpy as np
 from joblib import Parallel, delayed, effective_n_jobs
 from scipy.sparse import issparse
 from sklearn.exceptions import NotFittedError
-from sklearn.utils.validation import check_array, check_is_fitted, check_X_y
+from sklearn.utils.validation import check_array, check_is_fitted
 from TreeAlternatingOptimization import TreeAlternatingOptimization
 
 from sgtlearn._multioutput import (
@@ -21,16 +21,15 @@ from sgtlearn._multioutput import (
     label_encoders_as_list,
     native_y_array,
 )
-from sgtlearn._weights import (
-    effective_sample_weight_classification,
-    normalize_sample_weight,
-)
+from sgtlearn._weights import normalize_sample_weight
 from sgtlearn.base import (
     BaseShapeCART,
     SGTClassifier,
     SGTRegressor,
     _as_native_X,
     _as_native_y,
+    _check_regression_X_y,
+    _resolve_classification_sample_weight,
     _validate_tao_pair_scale,
 )
 from sgtlearn.ensemble._random_sgforest import RandomSGForest
@@ -78,17 +77,7 @@ def _validate_X_y(
         raise ValueError("Sparse X is not supported; pass a dense array.")
     if check_input:
         if isinstance(model, (SGTRegressor, RandomSGForestRegressor)):
-            X, y = check_X_y(
-                X,
-                y,
-                accept_sparse=False,
-                dtype=np.float64,
-                ensure_all_finite="allow-nan",
-                y_numeric=True,
-                multi_output=True,
-            )
-            if np.isnan(np.asarray(y, dtype=np.float64)).any():
-                raise ValueError("Input y contains NaN.")
+            X, y = _check_regression_X_y(X, y)
         else:
             X = check_array(
                 X,
@@ -141,13 +130,10 @@ def _prepare_tao_arrays(
         y_enc, _, _, _ = encode_classification_targets(np.asarray(y), encoders=enc_list)
         y_out = native_y_array(y_enc, dtype=np.uint64)
 
-        if model.class_weight is not None:
-            sw = effective_sample_weight_classification(
-                sample_weight, y_enc, model.class_weight, model.classes_
-            )
-        else:
-            sw_opt = normalize_sample_weight(sample_weight, n_samples)
-            sw = sw_opt if sw_opt is not None else np.ones(n_samples, dtype=np.float32)
+        sw_opt = _resolve_classification_sample_weight(
+            sample_weight, y_enc, model.class_weight, model.classes_, n_samples
+        )
+        sw = sw_opt if sw_opt is not None else np.ones(n_samples, dtype=np.float32)
         return X32, y_out, sw
 
     sw_opt = normalize_sample_weight(sample_weight, n_samples)

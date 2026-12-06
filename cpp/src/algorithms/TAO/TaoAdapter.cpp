@@ -5,6 +5,8 @@
 
 #include "algorithms/TAO/TaoAdapter.h"
 
+#include "Criterion.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -16,11 +18,6 @@ namespace tao {
 TaoAdapter::TaoAdapter(ShapeGeneralizedTree &tree, const arma::fmat &X,
                        const arma::Row<float> &sampleWeights)
     : tree_(tree), X_(X), w_(sampleWeights) {}
-
-size_t TaoAdapter::argMax(const std::vector<double> &counts) {
-  return static_cast<size_t>(std::distance(
-      counts.begin(), std::max_element(counts.begin(), counts.end())));
-}
 
 size_t TaoAdapter::walkToLeaf(size_t startNode, arma::uword col) const {
   const auto &treeNodes = tree_.nodes();
@@ -94,7 +91,7 @@ NodeCareSet TaoAdapter::buildCareSet(const std::vector<arma::uword> &samples,
       ++pos;
     }
   }
-  care.dummyChild = argMax(childCounts);
+  care.dummyChild = Criterion::argMax(childCounts);
   return care;
 }
 

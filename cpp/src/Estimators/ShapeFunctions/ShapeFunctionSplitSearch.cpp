@@ -361,8 +361,7 @@ void retainShapeBranchingCandidates(
 }
 
 std::vector<std::vector<size_t>>
-routeSamplesToPartitions(const ShapeFunctionNode &parent, const arma::fmat &X) {
-  (void)X;
+routeSamplesToPartitions(const ShapeFunctionNode &parent) {
   if (parent.sampleBins.size() != parent.sampleIndices.n_elem)
     throw std::runtime_error(
         "routeSamplesToPartitions: sampleBins length mismatch");
@@ -397,4 +396,98 @@ makeRoutedChildNodes(const ShapeFunctionNode &parent,
     children.push_back(std::move(ch));
   }
   return children;
+}
+
+void appendUnivariateProxy(
+    std::vector<UnivariateProxy> &proxies, size_t logicalIdx, size_t xSubCols,
+    const InnerDiscretizer<std::vector<double>> &proxyDisc,
+    const ShapeBranchAssignmentSearchResult &featureBest) {
+  std::vector<size_t> partitions(xSubCols, 0);
+  const auto &perBin = proxyDisc.inSampleDiscretizations();
+  for (size_t bin = 0; bin < perBin.size(); ++bin)
+    for (size_t sample : perBin[bin])
+      partitions[sample] = featureBest.assignments[bin];
+  proxies.push_back({logicalIdx, featureBest.chosenK, featureBest.childImpurity,
+                     std::move(partitions)});
+}
+
+std::vector<PairProxy> selectTopPairProxies(
+    std::vector<UnivariateProxy> &proxies, size_t pairwiseCandidates,
+    const std::function<double(const UnivariateProxy &, const UnivariateProxy &)> &
+        crossedImpurityFn) {
+  std::sort(proxies.begin(), proxies.end(),
+            [](const UnivariateProxy &a, const UnivariateProxy &b) {
+              return a.logicalIndex < b.logicalIndex;
+            });
+  const auto proxyLess = [](const PairProxy &a, const PairProxy &b) {
+    if (a.score != b.score)
+      return a.score < b.score;
+    if (a.first != b.first)
+      return a.first < b.first;
+    return a.second < b.second;
+  };
+  std::vector<PairProxy> retained;
+  for (size_t i = 0; i + 1 < proxies.size(); ++i) {
+    for (size_t j = i + 1; j < proxies.size(); ++j) {
+      const double crossedImpurity = crossedImpurityFn(proxies[i], proxies[j]);
+      retained.push_back(
+          {crossedImpurity -
+               std::min(proxies[i].childImpurity, proxies[j].childImpurity),
+           proxies[i].logicalIndex, proxies[j].logicalIndex});
+      std::sort(retained.begin(), retained.end(), proxyLess);
+      if (retained.size() > pairwiseCandidates)
+        retained.resize(pairwiseCandidates);
+    }
+  }
+  return retained;
+}
+
+std::vector<RetainedPairCandidate> buildRetainedPairCandidates(
+    const std::vector<PairProxy> &retained,
+    const std::vector<FeatureInfo> &features) {
+  std::vector<RetainedPairCandidate> out;
+  out.reserve(retained.size());
+  for (const PairProxy &pair : retained)
+    out.push_back(
+        {{pair.first, pair.second}, {features[pair.first], features[pair.second]}});
+  return out;
+}
+
+std::vector<ShapeFunctionNode> materializeSplitCandidates(
+    const ShapeFunctionNode &node,
+    std::vector<ShapeBestBranchingState> &candidates,
+    const std::vector<RetainedPairCandidate> &retainedPairCandidates,
+    double outerEps, bool isClassification, bool keepRegressionLeafStats) {
+  std::vector<ShapeFunctionNode> splits;
+  for (auto &best : candidates) {
+    if (!std::isfinite(best.regularizedGain) ||
+        best.regularizedGain <= outerEps)
+      continue;
+    auto candidate = node;
+    candidate.isLeaf = false;
+    candidate.splitFeatureIndex = best.branching.featureIndex;
+    candidate.logicalFeatureIndices = best.logicalFeatureIndices;
+    candidate.retainedPairCandidates = retainedPairCandidates;
+    candidate.routingFeatures.assign(best.routingColumnIndices.begin(),
+                                     best.routingColumnIndices.end());
+    candidate.innerDiscretizer = best.winningDiscretizer;
+    candidate.binToPartition = std::move(best.branching.binToPartition);
+    candidate.sampleBins = std::move(best.branching.sampleBins);
+    if (isClassification) {
+      candidate.splitClassCounts = std::move(best.nestedLeafStats);
+      candidate.splitLeafStats.clear();
+    } else if (keepRegressionLeafStats) {
+      candidate.splitLeafStats = std::move(best.nestedLeafStats);
+    } else {
+      candidate.splitLeafStats.clear();
+    }
+    candidate.splitBinWeights = std::move(best.binWeights);
+    candidate.binSampleCounts = std::move(best.branching.leafNumSamples);
+    candidate.numPartitions = best.branching.numPartitionsUsed;
+    candidate.informationGain = best.branching.impurityDecrease;
+    candidate.regularizedGain = best.regularizedGain;
+
+    splits.push_back(std::move(candidate));
+  }
+  return splits;
 }

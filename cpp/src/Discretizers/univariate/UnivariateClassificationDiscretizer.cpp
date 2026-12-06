@@ -9,27 +9,6 @@
 #include "Discretizers/univariate/UnivariateClassificationDiscretizer.h"
 #include "Splitters/univariate/EntropySplitter.h"
 
-namespace {
-
-arma::frowvec sortedSampleWeights(const arma::uvec &sortedOrder,
-                                  const arma::Row<float> &sampleWeights) {
-  arma::frowvec w(sortedOrder.n_elem);
-  if (sampleWeights.n_elem == 0) {
-    w.ones();
-    return w;
-  }
-  for (arma::uword i = 0; i < sortedOrder.n_elem; ++i) {
-    const arma::uword idx = sortedOrder(i);
-    if (idx >= sampleWeights.n_elem)
-      throw std::invalid_argument(
-          "sample_weights index out of range for training sample order");
-    w(i) = sampleWeights(idx);
-  }
-  return w;
-}
-
-} // namespace
-
 template <TClassificationSplitter Tsplitter>
 void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     const arma::fmat &X, arma::uvec &features, const arma::Mat<size_t> &y,
@@ -53,7 +32,6 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
   // class counts). The inner tree below is fit on finite values only, so the
   // splitter operates on N_numeric = N - N_nan samples and min_samples_leaf
   // applies to numerics.
-  this->nanSeen_ = (n_finite < X.n_cols);
   this->nanStats_.assign(nOutputs, std::vector<double>{});
   for (size_t o = 0; o < nOutputs; ++o)
     this->nanStats_[o].assign(nClassesPerOutput[o], 0.0);
@@ -82,7 +60,7 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
   for (arma::uword i = 0; i < n_finite; ++i)
     sortedX(i) = X(feature, finiteOrder(i));
   arma::frowvec sortedWeights =
-      sortedSampleWeights(finiteOrder, sampleWeights);
+      this->sortedSampleWeights(finiteOrder, sampleWeights);
 
   Tsplitter splitter(sortedX, sortedWeights, sortedY, nClassesPerOutput);
   this->buildTree(splitter, minLeafSize, minGainSplit, maxDepth, maxLeafNodes);

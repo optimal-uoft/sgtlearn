@@ -4,6 +4,8 @@
 
 #include "algorithms/TAO/ClassificationTaoAdapter.h"
 
+#include "Criterion.h"
+
 #include <cstddef>
 #include <stdexcept>
 #include <utility>
@@ -37,7 +39,7 @@ void ClassificationTaoAdapter::childRewards(
       const auto &hist = classificationTree_.classCounts[childLeaves[c]];
       size_t correct = 0;
       for (size_t o = 0; o < nOutputs_; ++o) {
-        if (argMax(hist[o]) == y_(static_cast<arma::uword>(o), col))
+        if (Criterion::argMax(hist[o]) == y_(static_cast<arma::uword>(o), col))
           ++correct;
       }
       reward[c] = static_cast<double>(correct) * inv;
@@ -48,7 +50,7 @@ void ClassificationTaoAdapter::childRewards(
   const size_t label = y_(0, col);
   for (size_t c = 0; c < childLeaves.size(); ++c) {
     const auto &hist = classificationTree_.classCounts[childLeaves[c]];
-    reward[c] = argMax(hist[0]) == label ? 1.0 : 0.0;
+    reward[c] = Criterion::argMax(hist[0]) == label ? 1.0 : 0.0;
   }
 }
 
@@ -65,6 +67,8 @@ void ClassificationTaoAdapter::recomputeLeafStats(
     }
     classificationTree_.classCounts[ni] = std::move(counts);
   }
+  classificationTree_.refreshLeafCaches();
+  classificationTree_.compileInferencePlan();
 }
 
 void ClassificationTaoAdapter::refreshNodeBinMetadata(

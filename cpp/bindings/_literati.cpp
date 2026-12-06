@@ -70,6 +70,26 @@ struct Tree {
     std::size_t sample_count = 0;
 };
 
+struct FlatNode {
+    double threshold_or_pred = 0.0;
+    std::int32_t feature = -1;
+    std::uint32_t n_thresholds = 0;
+    std::uint32_t child[2] = {0, 0};
+    std::uint32_t thresh_offset = 0;
+};
+
+struct FlatTree {
+    std::vector<FlatNode> nodes;
+    std::vector<double> thresholds;
+    std::uint32_t max_thresholds = 0;
+
+    void clear() noexcept {
+        nodes.clear();
+        thresholds.clear();
+        max_thresholds = 0;
+    }
+};
+
 struct SquaredError {
     std::size_t size = 0;
     long double origin = 0.0;
@@ -123,7 +143,6 @@ struct DatasetKey;
 using KeyPtr = std::shared_ptr<const DatasetKey>;  // a cache key built once
 
 struct CartCacheWrite {
-    std::shared_ptr<const std::vector<std::int32_t>> ids;
     int depth = 0;
     double dual = 0.0;
     double heuristic = 0.0;
@@ -144,7 +163,6 @@ struct CartTransaction {
     std::size_t hybrid_rollouts = 0;
     std::size_t cache_hits = 0;
     std::size_t data_solution_cache_hits = 0;
-    std::size_t shape_cache_hits = 0;
     std::size_t shape_solution_cache_hits = 0;
     double heuristic_time = 0.0;
     bool detached = false;
@@ -255,15 +273,13 @@ struct AoCommitState {
     DataId left, right;
 };
 
-struct DataCacheEntry {
+struct CacheEntry {
     double dual = 0.0;
     double heuristic = 0.0;
     bool solved = false;
     double primal = std::numeric_limits<double>::infinity();
     std::shared_ptr<const Tree> optimal_action;
 };
-
-using CacheEntry = DataCacheEntry;
 
 struct DatasetKey {
     std::vector<std::uint64_t> membership;
@@ -309,14 +325,6 @@ inline ShapeSwitchpointKey make_switchpoint_key(const std::vector<int>& change_p
     return key;
 }
 
-struct ShapeCacheEntry {
-    double dual = 0.0;
-    double heuristic = 0.0;
-    bool solved = false;
-    double primal = std::numeric_limits<double>::infinity();
-    std::shared_ptr<const Tree> optimal_action;
-};
-
 // Multi-level Data state cache: depth -> dataset_size -> dataset_bitmap.
 // Stores both unsolved (dual, heuristic) bounds and solved (primal, optimal_action)
 // immutable Tree solutions. Outer depth levels are lazily allocated on first store.
@@ -333,24 +341,13 @@ public:
         }
     }
 
-    std::optional<DataCacheEntry> lookup(const std::vector<std::int32_t>& ids,
-                                         std::size_t n_samples, int depth) {
-        auto result = peek(ids, n_samples, depth);
-        if (result) ++hits_;
-        return result;
-    }
-
-    std::optional<DataCacheEntry> peek(const std::vector<std::int32_t>& ids,
-                                       std::size_t n_samples, int depth) const {
-        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
-            return std::nullopt;
-        const auto& by_size = levels_[static_cast<std::size_t>(depth)];
-        if (ids.size() >= by_size.size() || by_size[ids.size()].empty()) return std::nullopt;
-        return peek_key(make_key(ids, n_samples), ids.size(), depth);
+    void clear() noexcept {
+        levels_.clear();
+        levels_.shrink_to_fit();
     }
 
     // Keyed variants: `key` is make_key(ids) for a sample set of `size` members.
-    std::optional<DataCacheEntry> peek_key(const DatasetKey& key, std::size_t size, int depth) const {
+    std::optional<CacheEntry> peek_key(const DatasetKey& key, std::size_t size, int depth) const {
         if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
             return std::nullopt;
         const auto& by_size = levels_[static_cast<std::size_t>(depth)];
@@ -362,7 +359,7 @@ public:
         return found->second;
     }
 
-    std::optional<DataCacheEntry> lookup_key(const DatasetKey& key, std::size_t size, int depth) {
+    std::optional<CacheEntry> lookup_key(const DatasetKey& key, std::size_t size, int depth) {
         auto result = peek_key(key, size, depth);
         if (result) ++hits_;
         return result;
@@ -370,21 +367,14 @@ public:
 
     void record_hits(std::size_t count) { hits_ += count; }
 
-    bool store_search(const std::vector<std::int32_t>& ids, std::size_t n_samples,
-                      int depth, double dual, double heuristic) {
-        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
-            || ids.size() > n_samples_) return false;
-        return store_search_key(make_key(ids, n_samples), ids.size(), depth, dual, heuristic);
-    }
-
     bool store_cart_if_absent_key(const DatasetKey& key, std::size_t size,
                                   int depth, double dual, double heuristic) {
         if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
             || size > n_samples_) return false;
         auto& bucket = ensure_bucket(depth, size);
         if (bucket.find(key) != bucket.end()) return false;
-        bucket.emplace(key, DataCacheEntry{dual, heuristic, false,
-                                           std::numeric_limits<double>::infinity(), {}});
+        bucket.emplace(key, CacheEntry{dual, heuristic, false,
+                                       std::numeric_limits<double>::infinity(), {}});
         ++stores_;
         return true;
     }
@@ -414,8 +404,8 @@ public:
         auto& bucket = ensure_bucket(depth, size);
         const auto found = bucket.find(key);
         if (found == bucket.end()) {
-            bucket.emplace(key, DataCacheEntry{dual, heuristic, false,
-                                               std::numeric_limits<double>::infinity(), {}});
+            bucket.emplace(key, CacheEntry{dual, heuristic, false,
+                                           std::numeric_limits<double>::infinity(), {}});
             ++stores_;
             return true;
         }
@@ -436,8 +426,8 @@ public:
         auto& bucket = ensure_bucket(depth, size);
         const auto found = bucket.find(key);
         if (found == bucket.end()) {
-            bucket.emplace(key, DataCacheEntry{primal, heuristic, true, primal,
-                                               std::move(optimal_action)});
+            bucket.emplace(key, CacheEntry{primal, heuristic, true, primal,
+                                           std::move(optimal_action)});
             ++stores_;
             return true;
         }
@@ -451,18 +441,11 @@ public:
         return true;
     }
 
-    bool store_cart_if_absent(const std::vector<std::int32_t>& ids, std::size_t n_samples,
-                              int depth, double dual, double heuristic) {
-        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
-            || ids.size() > n_samples_) return false;
-        return store_cart_if_absent_key(make_key(ids, n_samples), ids.size(), depth, dual, heuristic);
-    }
-
     std::size_t hits() const { return hits_; }
     std::size_t stores() const { return stores_; }
 
 private:
-    using Bucket = std::unordered_map<DatasetKey, DataCacheEntry, DatasetKeyHash>;
+    using Bucket = std::unordered_map<DatasetKey, CacheEntry, DatasetKeyHash>;
 
     Bucket& ensure_bucket(int depth, std::size_t size) {
         auto& by_size = levels_[static_cast<std::size_t>(depth)];
@@ -470,7 +453,7 @@ private:
         return by_size[size];
     }
 
-    // levels_[depth][dataset_size] -> unordered_map<DatasetKey, DataCacheEntry>
+    // levels_[depth][dataset_size] -> unordered_map<DatasetKey, CacheEntry>
     std::vector<std::vector<Bucket>> levels_;
     bool enabled_ = false;
     std::size_t n_samples_ = 0;
@@ -489,15 +472,19 @@ public:
         enabled_ = enabled;
         n_samples_ = n_samples;
         n_features_ = n_features;
-        hits_ = stores_ = 0;
         if (enabled && max_depth >= 0) {
             levels_.resize(static_cast<std::size_t>(max_depth) + 1);
         }
     }
 
-    std::optional<ShapeCacheEntry> peek(int depth, std::size_t size, int feature,
-                                        const DatasetKey& dataset_key,
-                                        const ShapeSwitchpointKey& sp_key) const {
+    void clear() noexcept {
+        levels_.clear();
+        levels_.shrink_to_fit();
+    }
+
+    std::optional<CacheEntry> peek(int depth, std::size_t size, int feature,
+                                   const DatasetKey& dataset_key,
+                                   const ShapeSwitchpointKey& sp_key) const {
         if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size())
             return std::nullopt;
         const auto& by_size = levels_[static_cast<std::size_t>(depth)];
@@ -514,31 +501,6 @@ public:
         return sp_it->second;
     }
 
-    void record_hits(std::size_t count) { hits_ += count; }
-
-    bool store_unsolved(int depth, std::size_t size, int feature,
-                        const DatasetKey& dataset_key, const ShapeSwitchpointKey& sp_key,
-                        double dual, double heuristic) {
-        if (!enabled_ || depth < 0 || static_cast<std::size_t>(depth) >= levels_.size()
-            || size > n_samples_ || feature < 0
-            || static_cast<std::size_t>(feature) >= n_features_) return false;
-        auto& sp_map = ensure_dataset_map(depth, size, feature)[dataset_key];
-        const auto found = sp_map.find(sp_key);
-        if (found == sp_map.end()) {
-            sp_map.emplace(sp_key, ShapeCacheEntry{dual, heuristic, false,
-                                                   std::numeric_limits<double>::infinity(), {}});
-            ++stores_;
-            return true;
-        }
-        if (found->second.solved) return false;
-        const double old_dual = found->second.dual;
-        const double old_heuristic = found->second.heuristic;
-        found->second.dual = std::max(old_dual, dual);
-        found->second.heuristic = heuristic;
-        if (found->second.dual != old_dual || old_heuristic != heuristic) ++stores_;
-        return found->second.dual != old_dual || old_heuristic != heuristic;
-    }
-
     bool store_solved(int depth, std::size_t size, int feature,
                       const DatasetKey& dataset_key, const ShapeSwitchpointKey& sp_key,
                       double primal, double heuristic,
@@ -550,9 +512,8 @@ public:
         auto& sp_map = ensure_dataset_map(depth, size, feature)[dataset_key];
         const auto found = sp_map.find(sp_key);
         if (found == sp_map.end()) {
-            sp_map.emplace(sp_key, ShapeCacheEntry{primal, heuristic, true, primal,
-                                                   std::move(optimal_action)});
-            ++stores_;
+            sp_map.emplace(sp_key, CacheEntry{primal, heuristic, true, primal,
+                                              std::move(optimal_action)});
             return true;
         }
         if (found->second.solved) return false;
@@ -561,15 +522,11 @@ public:
         found->second.solved = true;
         found->second.primal = primal;
         found->second.optimal_action = std::move(optimal_action);
-        ++stores_;
         return true;
     }
 
-    std::size_t hits() const { return hits_; }
-    std::size_t stores() const { return stores_; }
-
 private:
-    using SwitchpointMap = std::unordered_map<ShapeSwitchpointKey, ShapeCacheEntry, ShapeSwitchpointKeyHash>;
+    using SwitchpointMap = std::unordered_map<ShapeSwitchpointKey, CacheEntry, ShapeSwitchpointKeyHash>;
     using DatasetMap = std::unordered_map<DatasetKey, SwitchpointMap, DatasetKeyHash>;
 
     DatasetMap& ensure_dataset_map(int depth, std::size_t size, int feature) {
@@ -580,13 +537,11 @@ private:
         return by_feature[static_cast<std::size_t>(feature)];
     }
 
-    // levels_[depth][dataset_size][feature] -> unordered_map<DatasetKey, unordered_map<ShapeSwitchpointKey, ShapeCacheEntry>>
+    // levels_[depth][dataset_size][feature] -> unordered_map<DatasetKey, unordered_map<ShapeSwitchpointKey, CacheEntry>>
     std::vector<std::vector<std::vector<DatasetMap>>> levels_;
     bool enabled_ = false;
     std::size_t n_samples_ = 0;
     std::size_t n_features_ = 0;
-    std::size_t hits_ = 0;
-    std::size_t stores_ = 0;
 };
 
 double gini(const std::vector<int>& counts, std::size_t n) {
@@ -633,7 +588,6 @@ public:
     WorkerRuntime& operator=(const WorkerRuntime&) = delete;
 
     bool parallel() const noexcept { return worker_count_ > 0 && consuming_ != this; }
-    std::size_t worker_count() const noexcept { return worker_count_; }
 
     template <class Task>
     void parallel_for(std::size_t count, Task&& task,
@@ -862,7 +816,7 @@ public:
         n_features_ = static_cast<std::size_t>(x.shape(1));
         if (feature_names.size() != n_features_)
             throw std::invalid_argument("feature names must match the feature count");
-        x_.assign(n_samples_ * n_features_, 0.0);
+        xt_.assign(n_samples_ * n_features_, 0.0);
         regression_ = regression;
         y_.clear();
         targets_.clear();
@@ -885,15 +839,11 @@ public:
             for (std::size_t feature = 0; feature < n_features_; ++feature) {
                 const double value = x(static_cast<py::ssize_t>(row), static_cast<py::ssize_t>(feature));
                 if (!std::isfinite(value)) throw std::invalid_argument("X must contain only finite values");
-                x_[row * n_features_ + feature] = value;
+                xt_[feature * n_samples_ + row] = value;
             }
         }
         if (!std::isfinite(target_stats.squared_error()))
             throw std::invalid_argument("squared error exceeds the supported numeric range");
-        xt_.assign(n_samples_ * n_features_, 0.0);
-        for (std::size_t row = 0; row < n_samples_; ++row)
-            for (std::size_t feature = 0; feature < n_features_; ++feature)
-                xt_[feature * n_samples_ + row] = x_[row * n_features_ + feature];
         lambda_ = lambda;
         alpha_ = alpha;
         time_limit_seconds_ = time_limit_seconds;
@@ -911,6 +861,7 @@ public:
         feature_names_ = feature_names;
         preprocessing_time_ = postprocessing_time_ = cart_heuristic_time_ = 0.0;
         cart_reconstructions_ = complete_cart_rollouts_ = hybrid_cart_rollouts_ = 0;
+        cache_hits_ = cache_stores_ = 0;
         data_solution_cache_hits_ = shape_solution_cache_hits_ = 0;
         parallel_candidate_batches_started_ = parallel_candidate_batches_published_ = 0;
         retained_order_entries_ = 0;
@@ -919,6 +870,7 @@ public:
             ? std::max(1U, std::thread::hardware_concurrency())
             : static_cast<std::size_t>(n_jobs);
         const std::size_t thread_count = std::max<std::size_t>(1, available_threads);
+        predict_threads_ = thread_count;
 
         // Everything reachable from here owns native copies; Python may run while fit blocks.
         py::gil_scoped_release release;
@@ -947,59 +899,42 @@ public:
                 root_cart_completed_ = root_node.cart_completed;
                 primal_ = root_node.primal;
                 dual_ = root_node.dual;
-                heuristic_ = root_node.heuristic;
                 solved_ = root_node.solved;
             }
             const auto postprocess_started = std::chrono::steady_clock::now();
             tree_ = reconstruct_ao_data(root_id);
             if (tree_.cost != primal_)
                 throw std::logic_error("reconstructed incumbent changed the certified objective");
+            compile_flat_tree(tree_);
+            cache_hits_ = cache_.hits();
+            cache_stores_ = cache_.stores();
             postprocessing_time_ = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - postprocess_started).count();
-            clear_ao();
+            release_training_memory();
             terminated_by_memory_ = memory_stop_requested_.load(std::memory_order_relaxed);
             fit_time_ = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - fit_started).count();
             fitted_ = true;
         } catch (...) {
-            clear_ao();
+            release_training_memory();
             worker_runtime_ = nullptr;
             throw;
         }
         worker_runtime_ = nullptr;
     }
 
-    py::array_t<double> predict(const py::array_t<double, py::array::c_style>& X) const {
+    py::array_t<double> predict(const py::array_t<double, py::array::c_style>& X,
+                                bool check_finite = true) const {
+        return predict_impl<double>(X, check_finite);
+    }
+
+    py::array_t<py::ssize_t> predict_class_indices(
+        const py::array_t<double, py::array::c_style>& X,
+        bool check_finite = true) const {
         require_fitted();
-        const auto info = X.request();
-        if (info.ndim != 2 || static_cast<std::size_t>(info.shape[1]) != n_features_)
-            throw std::invalid_argument("X has invalid prediction dimensions");
-        const auto n_rows = static_cast<std::size_t>(info.shape[0]);
-        const double* x_ptr = static_cast<const double*>(info.ptr);
-        py::array_t<double> result(info.shape[0]);
-        double* out_ptr = result.mutable_data();
-        const std::size_t nf = n_features_;
-        {
-            py::gil_scoped_release release;
-            for (std::size_t row = 0; row < n_rows; ++row) {
-                const double* row_ptr = x_ptr + row * nf;
-                for (std::size_t feature = 0; feature < nf; ++feature)
-                    if (!std::isfinite(row_ptr[feature]))
-                        throw std::invalid_argument("X must contain only finite values");
-                const Tree* node = &tree_;
-                while (node->feature >= 0) {
-                    const double current = row_ptr[node->feature];
-                    const std::size_t bin = node->thresholds.size() == 1
-                        ? static_cast<std::size_t>(current > node->thresholds[0])
-                        : static_cast<std::size_t>(
-                              std::lower_bound(node->thresholds.begin(), node->thresholds.end(), current)
-                              - node->thresholds.begin());
-                    node = &node->children[node->split[bin] ? 0 : 1];
-                }
-                out_ptr[row] = node->prediction;
-            }
-        }
-        return result;
+        if (regression_)
+            throw std::invalid_argument("predict_class_indices is only available for classifiers");
+        return predict_impl<py::ssize_t>(X, check_finite);
     }
 
     py::list export_tree() const {
@@ -1015,8 +950,8 @@ public:
     int depth() const { require_fitted(); return tree_depth(tree_); }
     int n_leaves() const { require_fitted(); return leaf_count(tree_); }
     bool solved() const { require_fitted(); return solved_; }
-    std::size_t cache_hits() const { require_fitted(); return cache_.hits(); }
-    std::size_t cache_stores() const { require_fitted(); return cache_.stores(); }
+    std::size_t cache_hits() const { require_fitted(); return cache_hits_; }
+    std::size_t cache_stores() const { require_fitted(); return cache_stores_; }
     std::size_t data_solution_cache_hits() const {
         require_fitted(); return data_solution_cache_hits_;
     }
@@ -1056,6 +991,165 @@ public:
     }
 
 private:
+    std::uint32_t compile_flat_node(const Tree& node) {
+        if (node.feature < 0 || node.children.empty()) {
+            const auto idx = static_cast<std::uint32_t>(flat_tree_.nodes.size());
+            FlatNode flat;
+            flat.threshold_or_pred = node.prediction;
+            flat.feature = -1;
+            flat.n_thresholds = 0;
+            flat_tree_.nodes.push_back(flat);
+            return idx;
+        }
+        std::vector<double> active;
+        active.reserve(node.thresholds.size());
+        for (std::size_t i = 0; i < node.thresholds.size(); ++i) {
+            if (node.split[i] != node.split[i + 1]) {
+                active.push_back(node.thresholds[i]);
+            }
+        }
+        const std::uint8_t split0 = node.split.empty() ? 1U : (node.split[0] & 1U);
+        if (active.empty()) {
+            return compile_flat_node(node.children[split0 ? 0 : 1]);
+        }
+        const auto idx = static_cast<std::uint32_t>(flat_tree_.nodes.size());
+        FlatNode flat;
+        flat.feature = node.feature;
+        flat.n_thresholds = static_cast<std::uint32_t>(active.size());
+        if (active.size() == 1) {
+            flat.threshold_or_pred = active[0];
+        } else {
+            flat.thresh_offset = static_cast<std::uint32_t>(flat_tree_.thresholds.size());
+            flat_tree_.thresholds.insert(
+                flat_tree_.thresholds.end(), active.begin(), active.end());
+        }
+        if (flat.n_thresholds > flat_tree_.max_thresholds) {
+            flat_tree_.max_thresholds = flat.n_thresholds;
+        }
+        flat_tree_.nodes.push_back(flat);
+        const std::uint32_t left_idx = compile_flat_node(node.children[0]);
+        const std::uint32_t right_idx = compile_flat_node(node.children[1]);
+        flat_tree_.nodes[idx].child[0] = split0 ? left_idx : right_idx;
+        flat_tree_.nodes[idx].child[1] = split0 ? right_idx : left_idx;
+        return idx;
+    }
+
+    void compile_flat_tree(const Tree& root) {
+        flat_tree_.clear();
+        compile_flat_node(root);
+    }
+
+    void release_training_memory() noexcept {
+        clear_ao();
+        ao_data_.shrink_to_fit();
+        ao_shapes_.shrink_to_fit();
+        ao_commits_.shrink_to_fit();
+        free_data_slots_.shrink_to_fit();
+        free_shape_slots_.shrink_to_fit();
+        free_commit_slots_.shrink_to_fit();
+        xt_.clear();
+        xt_.shrink_to_fit();
+        y_.clear();
+        y_.shrink_to_fit();
+        targets_.clear();
+        targets_.shrink_to_fit();
+        order_.reset();
+        cache_.clear();
+        shape_cache_.clear();
+    }
+
+    template <bool AllSingleCut, typename OutT>
+    void predict_chunk(const double* __restrict x_ptr, OutT* __restrict out_ptr,
+                       std::size_t row_begin, std::size_t row_end,
+                       bool check_finite, std::atomic<bool>& non_finite) const {
+        const std::size_t nf = n_features_;
+        const FlatNode* __restrict nodes = flat_tree_.nodes.data();
+        const double* __restrict thresh = flat_tree_.thresholds.data();
+        for (std::size_t row = row_begin; row < row_end; ++row) {
+            const double* __restrict row_ptr = x_ptr + row * nf;
+            if (check_finite) {
+                for (std::size_t feature = 0; feature < nf; ++feature) {
+                    if (!std::isfinite(row_ptr[feature])) {
+                        non_finite.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
+            std::uint32_t idx = 0;
+            if constexpr (AllSingleCut) {
+                while (nodes[idx].feature >= 0) {
+                    const FlatNode& node = nodes[idx];
+                    idx = node.child[row_ptr[node.feature] > node.threshold_or_pred];
+                }
+            } else {
+                while (nodes[idx].feature >= 0) {
+                    const FlatNode& node = nodes[idx];
+                    const double val = row_ptr[node.feature];
+                    const std::uint32_t k = node.n_thresholds;
+                    std::size_t bin;
+                    if (k == 1) {
+                        bin = static_cast<std::size_t>(val > node.threshold_or_pred);
+                    } else if (k <= 8) {
+                        const double* __restrict t = thresh + node.thresh_offset;
+                        bin = 0;
+                        for (std::uint32_t i = 0; i < k; ++i) bin += (val > t[i]);
+                    } else {
+                        const double* __restrict t = thresh + node.thresh_offset;
+                        bin = static_cast<std::size_t>(std::lower_bound(t, t + k, val) - t);
+                    }
+                    idx = node.child[bin & 1U];
+                }
+            }
+            out_ptr[row] = static_cast<OutT>(nodes[idx].threshold_or_pred);
+        }
+    }
+
+    template <typename OutT>
+    py::array_t<OutT> predict_impl(const py::array_t<double, py::array::c_style>& X,
+                                   bool check_finite) const {
+        require_fitted();
+        if (X.ndim() != 2 || static_cast<std::size_t>(X.shape(1)) != n_features_)
+            throw std::invalid_argument("X has invalid prediction dimensions");
+        const py::ssize_t n_rows_s = X.shape(0);
+        const auto n_rows = static_cast<std::size_t>(n_rows_s);
+        const double* x_ptr = X.data();
+        py::array_t<OutT> result(n_rows_s);
+        OutT* out_ptr = result.mutable_data();
+        std::atomic<bool> non_finite{false};
+        const bool all_single_cut = flat_tree_.max_thresholds <= 1;
+        auto run_chunk = [&](std::size_t begin, std::size_t end) {
+            if (all_single_cut) {
+                predict_chunk<true>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            } else {
+                predict_chunk<false>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            }
+        };
+        {
+            py::gil_scoped_release release;
+            constexpr std::size_t kParallelPredictRows = 65536;
+            if (n_rows >= kParallelPredictRows && predict_threads_ > 1) {
+                const std::size_t n_threads = std::min(predict_threads_, n_rows / 16384);
+                const std::size_t chunk = (n_rows + n_threads - 1) / n_threads;
+                std::vector<std::thread> threads;
+                threads.reserve(n_threads - 1);
+                for (std::size_t t = 0; t + 1 < n_threads; ++t) {
+                    const std::size_t begin = t * chunk;
+                    const std::size_t end = std::min(n_rows, begin + chunk);
+                    if (begin >= end) break;
+                    threads.emplace_back([&, begin, end] { run_chunk(begin, end); });
+                }
+                const std::size_t last_begin = (n_threads - 1) * chunk;
+                if (last_begin < n_rows) run_chunk(last_begin, n_rows);
+                for (auto& th : threads) th.join();
+            } else if (n_rows > 0) {
+                run_chunk(0, n_rows);
+            }
+        }
+        if (check_finite && non_finite.load(std::memory_order_relaxed))
+            throw std::invalid_argument("X must contain only finite values");
+        return result;
+    }
+
     const double* col_ptr(std::size_t feature) const {
         return xt_.data() + feature * n_samples_;
     }
@@ -1133,8 +1227,41 @@ private:
         return sum;
     }
 
-    template <bool HasMask, class CheckStop>
-    bool sweep_regression_impl(const std::int32_t* list, std::size_t len, const std::uint8_t* mask,
+    static inline Split best_of_splits(const Split* results, std::size_t count) {
+        Split best;
+        for (std::size_t i = 0; i < count; ++i)
+            if (results[i].improvement > best.improvement) best = results[i];
+        return best;
+    }
+
+    static inline std::size_t compact_by_tag(
+        const std::int32_t* __restrict src, std::size_t len,
+        const std::uint8_t* __restrict side, std::uint8_t tag,
+        std::int32_t* __restrict dst) {
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < len; ++i) {
+            const std::int32_t a = src[i];
+            dst[k] = a;
+            k += (side[a] == tag);
+        }
+        return k;
+    }
+
+    static inline std::size_t compact_by_mask(
+        const std::int32_t* __restrict src, std::size_t len,
+        const std::uint8_t* __restrict mask,
+        std::int32_t* __restrict dst) {
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < len; ++i) {
+            const std::int32_t a = src[i];
+            dst[k] = a;
+            k += (mask[a] != 0);
+        }
+        return k;
+    }
+
+    template <class CheckStop>
+    bool sweep_regression_impl(const std::int32_t* list, std::size_t len,
                                std::size_t feature, std::size_t nids, double root_size,
                                Split& best, CheckStop& check_stop,
                                const std::pair<long double, long double>* precomputed = nullptr) const {
@@ -1142,135 +1269,67 @@ private:
         const double* column = col_ptr(feature);
         const double* targets = targets_.data();
         long double origin = 0.0, total = 0.0;
-        if constexpr (!HasMask) {
-            if (precomputed) {
-                origin = precomputed->first;
-                total = precomputed->second;
-            } else {
-                bool varying = false;
-                origin = targets[list[0]];
-                for (std::size_t base = 1; base < len; base += 256) {
-                    if (base > 1 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const double val = targets[list[index]];
-                        varying |= (val != origin);
-                        total += val - origin;
-                    }
-                }
-                if (!varying) return true;
-            }
-
-            long double left_sum = targets[list[0]] - origin;
-            double low = column[list[0]];
-            const double d_nids = static_cast<double>(nids);
-            const double d_total = static_cast<double>(total);
-            double reg_thresh = best.improvement > 0.0
-                ? (best.improvement * root_size * d_nids) * (1.0 - 1e-11)
-                : 0.0;
+        if (precomputed) {
+            origin = precomputed->first;
+            total = precomputed->second;
+        } else {
+            bool varying = false;
+            origin = targets[list[0]];
             for (std::size_t base = 1; base < len; base += 256) {
                 if (base > 1 && check_stop()) return false;
                 const std::size_t end = std::min(len, base + 256);
                 for (std::size_t index = base; index < end; ++index) {
-                    const std::int32_t id = list[index];
-                    const double high = column[id];
-                    if (high > low + kFeatureThreshold) {
-                        const std::size_t left_size = index;
-                        const std::size_t right_size = nids - left_size;
-                        const double d_left = static_cast<double>(left_size);
-                        const double d_right = static_cast<double>(right_size);
-                        const double num = static_cast<double>(left_sum) * d_nids - d_total * d_left;
-                        if (!(num * num < reg_thresh * (d_left * d_right))) {
-                            const long double mean_gap = left_sum / left_size
-                                - (total - left_sum) / right_size;
-                            const double gain = static_cast<double>(mean_gap
-                                * (mean_gap * (static_cast<long double>(left_size) / root_size)
-                                   * (static_cast<long double>(right_size) / nids)));
-                            if (gain > best.improvement) {
-                                double threshold = (low + high) * 0.5;
-                                if (!std::isfinite(threshold) || threshold == high) threshold = low;
-                                best = {static_cast<int>(feature), threshold, gain};
-                                if (gain > 0.0)
-                                    reg_thresh = (gain * root_size * d_nids) * (1.0 - 1e-11);
-                            }
-                        }
-                    }
-                    left_sum += targets[id] - origin;
-                    low = high;
+                    const double val = targets[list[index]];
+                    varying |= (val != origin);
+                    total += val - origin;
                 }
             }
-            return true;
-        } else {
-            if (precomputed) {
-                origin = precomputed->first;
-                total = precomputed->second;
-            } else {
-                bool varying = false;
-                std::int32_t first = -1;
-                for (std::size_t base = 0; base < len; base += 256) {
-                    if (base > 0 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const auto id = list[index];
-                        if (!mask[id]) continue;
-                        const double val = targets[id];
-                        if (first < 0) {
-                            first = id;
-                            origin = val;
-                        }
-                        varying |= (val != origin);
-                        total += val - origin;
-                    }
-                }
-                if (!varying) return true;
-            }
-
-            long double left_sum = 0.0;
-            std::size_t left_size = 0;
-            double low = 0.0;
-            const double d_nids = static_cast<double>(nids);
-            const double d_total = static_cast<double>(total);
-            double reg_thresh = best.improvement > 0.0
-                ? (best.improvement * root_size * d_nids) * (1.0 - 1e-11)
-                : 0.0;
-            for (std::size_t base = 0; base < len; base += 256) {
-                if (base > 0 && check_stop()) return false;
-                const std::size_t end = std::min(len, base + 256);
-                for (std::size_t index = base; index < end; ++index) {
-                    const auto id = list[index];
-                    if (!mask[id]) continue;
-                    const double high = column[id];
-                    if (left_size > 0 && high > low + kFeatureThreshold) {
-                        const auto right_size = nids - left_size;
-                        const double d_left = static_cast<double>(left_size);
-                        const double d_right = static_cast<double>(right_size);
-                        const double num = static_cast<double>(left_sum) * d_nids - d_total * d_left;
-                        if (!(num * num < reg_thresh * (d_left * d_right))) {
-                            const long double mean_gap = left_sum / left_size
-                                - (total - left_sum) / right_size;
-                            const double gain = static_cast<double>(mean_gap
-                                * (mean_gap * (static_cast<long double>(left_size) / root_size)
-                                   * (static_cast<long double>(right_size) / nids)));
-                            if (gain > best.improvement) {
-                                double threshold = (low + high) * 0.5;
-                                if (!std::isfinite(threshold) || threshold == high) threshold = low;
-                                best = {static_cast<int>(feature), threshold, gain};
-                                if (gain > 0.0)
-                                    reg_thresh = (gain * root_size * d_nids) * (1.0 - 1e-11);
-                            }
-                        }
-                    }
-                    left_sum += targets[id] - origin;
-                    ++left_size;
-                    low = high;
-                }
-            }
-            return true;
+            if (!varying) return true;
         }
+
+        long double left_sum = targets[list[0]] - origin;
+        double low = column[list[0]];
+        const double d_nids = static_cast<double>(nids);
+        const double d_total = static_cast<double>(total);
+        double reg_thresh = best.improvement > 0.0
+            ? (best.improvement * root_size * d_nids) * (1.0 - 1e-11)
+            : 0.0;
+        for (std::size_t base = 1; base < len; base += 256) {
+            if (base > 1 && check_stop()) return false;
+            const std::size_t end = std::min(len, base + 256);
+            for (std::size_t index = base; index < end; ++index) {
+                const std::int32_t id = list[index];
+                const double high = column[id];
+                if (high > low + kFeatureThreshold) {
+                    const std::size_t left_size = index;
+                    const std::size_t right_size = nids - left_size;
+                    const double d_left = static_cast<double>(left_size);
+                    const double d_right = static_cast<double>(right_size);
+                    const double num = static_cast<double>(left_sum) * d_nids - d_total * d_left;
+                    if (!(num * num < reg_thresh * (d_left * d_right))) {
+                        const long double mean_gap = left_sum / left_size
+                            - (total - left_sum) / right_size;
+                        const double gain = static_cast<double>(mean_gap
+                            * (mean_gap * (static_cast<long double>(left_size) / root_size)
+                               * (static_cast<long double>(right_size) / nids)));
+                        if (gain > best.improvement) {
+                            double threshold = (low + high) * 0.5;
+                            if (!std::isfinite(threshold) || threshold == high) threshold = low;
+                            best = {static_cast<int>(feature), threshold, gain};
+                            if (gain > 0.0)
+                                reg_thresh = (gain * root_size * d_nids) * (1.0 - 1e-11);
+                        }
+                    }
+                }
+                left_sum += targets[id] - origin;
+                low = high;
+            }
+        }
+        return true;
     }
 
-    template <bool HasMask, bool Binary, class CheckStop>
-    bool sweep_gini_impl(const std::int32_t* list, std::size_t len, const std::uint8_t* mask,
+    template <bool Binary, class CheckStop>
+    bool sweep_gini_impl(const std::int32_t* list, std::size_t len,
                          std::size_t feature, std::size_t nids, double root_size,
                          const std::vector<int>& parent_counts, std::int64_t parent_sq,
                          double parent_impurity, std::vector<int>& left_counts,
@@ -1311,134 +1370,78 @@ private:
 
         if constexpr (Binary) {
             const std::int64_t p1 = parent_counts[1];
-            if constexpr (!HasMask) {
-                std::int64_t l1 = y[list[0]];
-                double low = column[list[0]];
-                for (std::size_t base = 1; base < len; base += 256) {
-                    if (base > 1 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const std::int32_t id = list[index];
-                        const double high = column[id];
-                        if (high > low + kFeatureThreshold) {
-                            const std::size_t left_size = index;
-                            const std::size_t right_size = nids - left_size;
-                            const std::int64_t l0 = static_cast<std::int64_t>(left_size) - l1;
-                            const std::int64_t r1 = p1 - l1;
-                            const std::int64_t r0 = static_cast<std::int64_t>(right_size) - r1;
-                            eval_cut(left_size, right_size,
-                                     l0 * l0 + l1 * l1, r0 * r0 + r1 * r1, low, high);
-                        }
-                        l1 += y[id];
-                        low = high;
+            std::int64_t l1 = y[list[0]];
+            double low = column[list[0]];
+            for (std::size_t base = 1; base < len; base += 256) {
+                if (base > 1 && check_stop()) return false;
+                const std::size_t end = std::min(len, base + 256);
+                for (std::size_t index = base; index < end; ++index) {
+                    const std::int32_t id = list[index];
+                    const double high = column[id];
+                    if (high > low + kFeatureThreshold) {
+                        const std::size_t left_size = index;
+                        const std::size_t right_size = nids - left_size;
+                        const std::int64_t l0 = static_cast<std::int64_t>(left_size) - l1;
+                        const std::int64_t r1 = p1 - l1;
+                        const std::int64_t r0 = static_cast<std::int64_t>(right_size) - r1;
+                        eval_cut(left_size, right_size,
+                                 l0 * l0 + l1 * l1, r0 * r0 + r1 * r1, low, high);
                     }
+                    l1 += y[id];
+                    low = high;
                 }
-                return true;
-            } else {
-                std::int64_t l1 = 0;
-                std::size_t left_size = 0;
-                double low = 0.0;
-                for (std::size_t base = 0; base < len; base += 256) {
-                    if (base > 0 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const std::int32_t id = list[index];
-                        if (!mask[id]) continue;
-                        const double high = column[id];
-                        if (left_size > 0 && high > low + kFeatureThreshold) {
-                            const std::size_t right_size = nids - left_size;
-                            const std::int64_t l0 = static_cast<std::int64_t>(left_size) - l1;
-                            const std::int64_t r1 = p1 - l1;
-                            const std::int64_t r0 = static_cast<std::int64_t>(right_size) - r1;
-                            eval_cut(left_size, right_size,
-                                     l0 * l0 + l1 * l1, r0 * r0 + r1 * r1, low, high);
-                        }
-                        l1 += y[id];
-                        ++left_size;
-                        low = high;
-                    }
-                }
-                return true;
             }
+            return true;
         } else {
             std::fill(left_counts.begin(), left_counts.end(), 0);
             std::copy(parent_counts.begin(), parent_counts.end(), right_counts.begin());
             int* lc = left_counts.data();
             int* rc = right_counts.data();
             std::int64_t sum_left = 0, sum_right = parent_sq;
-            if constexpr (!HasMask) {
-                const std::int32_t id0 = list[0];
-                const auto label0 = static_cast<std::size_t>(y[id0]);
-                sum_left += 2 * static_cast<std::int64_t>(lc[label0]) + 1;
-                sum_right -= 2 * static_cast<std::int64_t>(rc[label0]) - 1;
-                ++lc[label0];
-                --rc[label0];
-                double low = column[id0];
-                for (std::size_t base = 1; base < len; base += 256) {
-                    if (base > 1 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const std::int32_t id = list[index];
-                        const double high = column[id];
-                        if (high > low + kFeatureThreshold) {
-                            eval_cut(index, nids - index, sum_left, sum_right, low, high);
-                        }
-                        const auto label = static_cast<std::size_t>(y[id]);
-                        sum_left += 2 * static_cast<std::int64_t>(lc[label]) + 1;
-                        sum_right -= 2 * static_cast<std::int64_t>(rc[label]) - 1;
-                        ++lc[label];
-                        --rc[label];
-                        low = high;
+            const std::int32_t id0 = list[0];
+            const auto label0 = static_cast<std::size_t>(y[id0]);
+            sum_left += 2 * static_cast<std::int64_t>(lc[label0]) + 1;
+            sum_right -= 2 * static_cast<std::int64_t>(rc[label0]) - 1;
+            ++lc[label0];
+            --rc[label0];
+            double low = column[id0];
+            for (std::size_t base = 1; base < len; base += 256) {
+                if (base > 1 && check_stop()) return false;
+                const std::size_t end = std::min(len, base + 256);
+                for (std::size_t index = base; index < end; ++index) {
+                    const std::int32_t id = list[index];
+                    const double high = column[id];
+                    if (high > low + kFeatureThreshold) {
+                        eval_cut(index, nids - index, sum_left, sum_right, low, high);
                     }
+                    const auto label = static_cast<std::size_t>(y[id]);
+                    sum_left += 2 * static_cast<std::int64_t>(lc[label]) + 1;
+                    sum_right -= 2 * static_cast<std::int64_t>(rc[label]) - 1;
+                    ++lc[label];
+                    --rc[label];
+                    low = high;
                 }
-                return true;
-            } else {
-                std::size_t left_size = 0;
-                double low = 0.0;
-                for (std::size_t base = 0; base < len; base += 256) {
-                    if (base > 0 && check_stop()) return false;
-                    const std::size_t end = std::min(len, base + 256);
-                    for (std::size_t index = base; index < end; ++index) {
-                        const std::int32_t id = list[index];
-                        if (!mask[id]) continue;
-                        const double high = column[id];
-                        if (left_size > 0 && high > low + kFeatureThreshold) {
-                            eval_cut(left_size, nids - left_size, sum_left, sum_right, low, high);
-                        }
-                        const auto label = static_cast<std::size_t>(y[id]);
-                        sum_left += 2 * static_cast<std::int64_t>(lc[label]) + 1;
-                        sum_right -= 2 * static_cast<std::int64_t>(rc[label]) - 1;
-                        ++lc[label];
-                        --rc[label];
-                        ++left_size;
-                        low = high;
-                    }
-                }
-                return true;
             }
+            return true;
         }
     }
 
-    // One feature's Gini or regression sweep over `list[0..len)`, restricted to `mask` members
-    // when a mask is given (nids = member count). Dispatches to specialized unmasked / binary
-    // loops. check_stop() is evaluated once per 256-element block; returns false when aborting.
+    // One feature's Gini or regression sweep over `list[0..len)` (nids = member count).
+    // check_stop() is evaluated once per 256-element block; returns false when aborting.
     template <class CheckStop>
-    bool sweep_any(const std::int32_t* list, std::size_t len, const std::uint8_t* mask,
+    bool sweep_any(const std::int32_t* list, std::size_t len,
                    std::size_t feature, std::size_t nids, double root_size,
                    const std::vector<int>& parent_counts, std::int64_t parent_sq,
                    double parent_impurity, std::vector<int>& left_counts,
                    std::vector<int>& right_counts, Split& best, CheckStop&& check_stop,
                    const std::pair<long double, long double>* precomputed_reg = nullptr) const {
         if (regression_) {
-            if (mask) return sweep_regression_impl<true>(list, len, mask, feature, nids, root_size, best, check_stop, precomputed_reg);
-            return sweep_regression_impl<false>(list, len, nullptr, feature, nids, root_size, best, check_stop, precomputed_reg);
+            return sweep_regression_impl(list, len, feature, nids, root_size, best, check_stop, precomputed_reg);
         }
         if (n_classes_ == 2) {
-            if (mask) return sweep_gini_impl<true, true>(list, len, mask, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
-            return sweep_gini_impl<false, true>(list, len, nullptr, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
+            return sweep_gini_impl<true>(list, len, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
         }
-        if (mask) return sweep_gini_impl<true, false>(list, len, mask, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
-        return sweep_gini_impl<false, false>(list, len, nullptr, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
+        return sweep_gini_impl<false>(list, len, feature, nids, root_size, parent_counts, parent_sq, parent_impurity, left_counts, right_counts, best, check_stop);
     }
 
     struct NodeStats {
@@ -1726,13 +1729,7 @@ private:
                         return 0;
                     }
                 }
-                const std::int32_t* __restrict src = fo.data();
-                std::size_t k = 0;
-                for (std::size_t i = 0; i < len; ++i) {
-                    const std::int32_t a = src[i];
-                    dst[k] = a;
-                    k += (side[a] == tag);
-                }
+                compact_by_tag(fo.data(), len, side, tag, dst);
                 if (col[dst[m - 1]] > col[dst[0]] + kFeatureThreshold) {
                     feats_ptr[out_live++] = f;
                 }
@@ -1821,13 +1818,7 @@ private:
                     return la == rb ? a < b : la < rb;
                 });
             } else {
-                const std::int32_t* __restrict src = fo.data();
-                std::size_t k = 0;
-                for (std::size_t i = 0; i < len; ++i) {
-                    const std::int32_t a = src[i];
-                    dst[k] = a;
-                    k += (side_ptr[a] == tag);
-                }
+                compact_by_tag(fo.data(), len, side_ptr, tag, dst);
                 if (col[dst[m - 1]] <= col[dst[0]] + kFeatureThreshold) return;
             }
             live_ptr[f] = 1;
@@ -1891,12 +1882,7 @@ private:
             const std::size_t f = parent_live_feats[fi];
             const std::int32_t* __restrict src = parent_flat + f * parent_stride;
             std::int32_t* __restrict dst = out_ptr + f * child_stride;
-            std::size_t k = 0;
-            for (std::size_t i = 0; i < n_parent; ++i) {
-                const std::int32_t a = src[i];
-                dst[k] = a;
-                k += (side[a] == tag);
-            }
+            compact_by_tag(src, n_parent, side, tag, dst);
             const double* col = col_ptr(f);
             if (col[dst[n_child - 1]] > col[dst[0]] + kFeatureThreshold) {
                 feats_ptr[out_live++] = f;
@@ -1950,10 +1936,7 @@ private:
                 if (aborted) *aborted = true;
                 return {};
             }
-            Split best;
-            for (std::size_t fi = 0; fi < live_count; ++fi)
-                if (results_ptr[fi].improvement > best.improvement) best = results_ptr[fi];
-            return best;
+            return best_of_splits(results_ptr, live_count);
         }
 
         thread_local std::vector<int> left_counts, right_counts;
@@ -1976,7 +1959,7 @@ private:
                 }
             }
             const std::size_t f = live_feats[fi];
-            if (!sweep_any(flat_orders + f * stride, m, nullptr, f, m,
+            if (!sweep_any(flat_orders + f * stride, m, f, m,
                            root_size, stats.counts, parent_sq, parent_impurity,
                            left_counts, right_counts, best, stop, reg_ptr)) {
                 if (aborted) *aborted = true;
@@ -2036,12 +2019,7 @@ private:
                 thread_local std::vector<std::int32_t> tl_compact;
                 if (tl_compact.size() < n_child + 1) tl_compact.resize(n_child + 1);
                 std::int32_t* __restrict dst = tl_compact.data();
-                std::size_t k = 0;
-                for (std::size_t i = 0; i < n_parent; ++i) {
-                    const std::int32_t a = src[i];
-                    dst[k] = a;
-                    k += (side_ptr[a] == tag);
-                }
+                const std::size_t k = compact_by_tag(src, n_parent, side_ptr, tag, dst);
                 const double* col = col_ptr(f);
                 if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) {
                     results_ptr[fi] = {};
@@ -2058,10 +2036,7 @@ private:
                 if (aborted) *aborted = true;
                 return {};
             }
-            Split best;
-            for (std::size_t fi = 0; fi < parent_live_count; ++fi)
-                if (results_ptr[fi].improvement > best.improvement) best = results_ptr[fi];
-            return best;
+            return best_of_splits(results_ptr, parent_live_count);
         }
 
         thread_local std::vector<int> left_counts, right_counts;
@@ -2088,15 +2063,10 @@ private:
             }
             const std::size_t f = parent_live_feats[fi];
             const std::int32_t* __restrict src = parent_flat + f * parent_stride;
-            std::size_t k = 0;
-            for (std::size_t i = 0; i < n_parent; ++i) {
-                const std::int32_t a = src[i];
-                dst[k] = a;
-                k += (side[a] == tag);
-            }
+            const std::size_t k = compact_by_tag(src, n_parent, side, tag, dst);
             const double* col = col_ptr(f);
             if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) continue;
-            if (!sweep_any(dst, k, nullptr, f, n_child,
+            if (!sweep_any(dst, k, f, n_child,
                            root_size, stats.counts, parent_sq, parent_impurity,
                            left_counts, right_counts, best, stop, reg_ptr)) {
                 if (aborted) *aborted = true;
@@ -2225,7 +2195,7 @@ private:
                               const double rb = col[b];
                               return la == rb ? a < b : la < rb;
                           });
-                if (!sweep_any(local_sorted.data(), m, nullptr, feature, m,
+                if (!sweep_any(local_sorted.data(), m, feature, m,
                                root_size, parent_counts, parent_sq, parent_impurity,
                                left_counts, right_counts, best, stop, reg_ptr)) {
                     clear_own_mask();
@@ -2247,16 +2217,9 @@ private:
                 }
                 if (local_sorted.size() < m + 1) local_sorted.resize(m + 1);
                 std::int32_t* __restrict dst = local_sorted.data();
-                const std::int32_t* __restrict src = feature_order.data();
-                const std::uint8_t* __restrict mptr = mask;
-                std::size_t k = 0;
-                for (std::size_t i = 0; i < len; ++i) {
-                    const std::int32_t a = src[i];
-                    dst[k] = a;
-                    k += (mptr[a] != 0);
-                }
+                const std::size_t k = compact_by_mask(feature_order.data(), len, mask, dst);
                 if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) continue;
-                if (!sweep_any(dst, k, nullptr, feature, m,
+                if (!sweep_any(dst, k, feature, m,
                                root_size, parent_counts, parent_sq, parent_impurity,
                                left_counts, right_counts, best, stop, reg_ptr)) {
                     clear_own_mask();
@@ -2274,7 +2237,7 @@ private:
                     return {};
                 }
             }
-            if (!sweep_any(feature_order.data(), len, nullptr, feature, m,
+            if (!sweep_any(feature_order.data(), len, feature, m,
                            root_size, parent_counts, parent_sq, parent_impurity,
                            left_counts, right_counts, best, stop, reg_ptr)) {
                 clear_own_mask();
@@ -2309,22 +2272,15 @@ private:
             thread_local std::vector<std::int32_t> tl_compact;
             if (tl_compact.size() < nids + 1) tl_compact.resize(nids + 1);
             std::int32_t* __restrict dst = tl_compact.data();
-            const std::int32_t* __restrict src = list;
-            const std::uint8_t* __restrict mptr = mask;
-            std::size_t k = 0;
-            for (std::size_t i = 0; i < len; ++i) {
-                const std::int32_t a = src[i];
-                dst[k] = a;
-                k += (mptr[a] != 0);
-            }
+            const std::size_t k = compact_by_mask(list, len, mask, dst);
             const double* col = col_ptr(feature);
             if (k < 2 || col[dst[k - 1]] <= col[dst[0]] + kFeatureThreshold) return {};
-            if (!sweep_any(dst, k, nullptr, feature, nids, root_size, parent_counts, parent_sq,
+            if (!sweep_any(dst, k, feature, nids, root_size, parent_counts, parent_sq,
                            parent_impurity, left_counts, right_counts, best, stop, precomputed_reg))
                 return {};
             return best;
         }
-        if (!sweep_any(list, len, nullptr, feature, nids, root_size, parent_counts, parent_sq,
+        if (!sweep_any(list, len, feature, nids, root_size, parent_counts, parent_sq,
                        parent_impurity, left_counts, right_counts, best, stop, precomputed_reg))
             return {};
         return best;
@@ -2433,10 +2389,7 @@ private:
             if (aborted) *aborted = true;
             return {};
         }
-        Split best;
-        for (std::size_t index = 0; index < eligible_count; ++index)
-            if (results_ptr[index].improvement > best.improvement) best = results_ptr[index];
-        return best;
+        return best_of_splits(results_ptr, eligible_count);
     }
 
     // Restricts the global presort to `ids` with a reused scratch mask and exact-size writes.
@@ -2447,20 +2400,21 @@ private:
         auto result = std::make_shared<FeatureOrders>(n_features_);
         const std::size_t keep = ids.size();
         if (keep < 2) return result;
-        std::vector<double> lo(n_features_, std::numeric_limits<double>::infinity());
-        std::vector<double> hi(n_features_, -std::numeric_limits<double>::infinity());
-        for (const auto id : ids) {
-            const double* row = x_.data() + static_cast<std::size_t>(id) * n_features_;
-            for (std::size_t feature = 0; feature < n_features_; ++feature) {
-                const double v = row[feature];
-                if (v < lo[feature]) lo[feature] = v;
-                if (v > hi[feature]) hi[feature] = v;
+        const std::int32_t* id_ptr = ids.data();
+        auto feature_varies = [this, id_ptr, keep](std::size_t feature) {
+            const double* col = col_ptr(feature);
+            double lo = col[id_ptr[0]], hi = lo;
+            for (std::size_t i = 1; i < keep; ++i) {
+                const double v = col[id_ptr[i]];
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
             }
-        }
+            return hi > lo + kFeatureThreshold;
+        };
         if (keep <= 128 && n_samples_ > keep * 8) {
             const bool ok = for_features(n_features_ * keep * 4, [&](std::size_t feature) {
                 if (poll_search && (deadline_expired() || memory_limit_exceeded())) return false;
-                if (hi[feature] <= lo[feature] + kFeatureThreshold) return true;
+                if (!feature_varies(feature)) return true;
                 auto& filtered = (*result)[feature];
                 filtered.assign(ids.begin(), ids.end());
                 const double* col = col_ptr(feature);
@@ -2484,16 +2438,10 @@ private:
         for (const auto id : ids) mask[id] = 1;
         const bool ok = for_features(n_features_ * n_samples_, [&](std::size_t feature) {
             if (poll_search && (deadline_expired() || memory_limit_exceeded())) return false;
-            if (hi[feature] <= lo[feature] + kFeatureThreshold) return true;
+            if (!feature_varies(feature)) return true;
             auto& filtered = (*result)[feature];
-            const std::int32_t* src = (*order_)[feature].data();
             filtered.resize(keep + 1);
-            std::int32_t* out = filtered.data();
-            for (std::size_t index = 0; index < n_samples_; ++index) {
-                const std::int32_t id = src[index];
-                *out = id;
-                out += mask[id];
-            }
+            compact_by_mask((*order_)[feature].data(), n_samples_, mask, filtered.data());
             filtered.resize(keep);
             return true;
         });
@@ -2625,26 +2573,6 @@ private:
             });
     }
 
-    std::pair<std::vector<std::int32_t>, std::vector<std::int32_t>> partition(
-        const std::vector<std::int32_t>& ids, const Split& split,
-        bool poll_search = false, bool* aborted = nullptr) {
-        if (aborted) *aborted = false;
-        std::vector<std::int32_t> left, right;
-        left.reserve(ids.size()); right.reserve(ids.size());
-        std::size_t work = 0;
-        const double* col = col_ptr(static_cast<std::size_t>(split.feature));
-        const double threshold = split.threshold;
-        for (std::int32_t id : ids) {
-            if (poll_search && (++work & 255U) == 0
-                && (deadline_expired() || memory_limit_exceeded())) {
-                if (aborted) *aborted = true;
-                return {};
-            }
-            (col[id] <= threshold ? left : right).push_back(id);
-        }
-        return {std::move(left), std::move(right)};
-    }
-
     std::size_t bin_for(std::int32_t id, const FeatureContext& context) const {
         const double current = value(static_cast<std::size_t>(id), static_cast<std::size_t>(context.feature));
         return static_cast<std::size_t>(
@@ -2652,9 +2580,9 @@ private:
             - context.thresholds.begin());
     }
 
-    std::optional<Shape> make_shape(std::shared_ptr<const FeatureContext> context,
-                                    std::vector<std::uint8_t> split,
-                                    std::vector<int> change_points) {
+    Shape make_shape(std::shared_ptr<const FeatureContext> context,
+                     std::vector<std::uint8_t> split,
+                     std::vector<int> change_points) {
         Shape shape{std::move(context), std::move(split), std::move(change_points), {}, {}};
         if (regression_) {
             SquaredError left, right;
@@ -3214,10 +3142,7 @@ private:
                     if (aborted) *aborted = true;
                     return {};
                 }
-                Split best;
-                for (std::size_t index = 0; index < eligible.size(); ++index)
-                    if (results[index].improvement > best.improvement) best = results[index];
-                return best;
+                return best_of_splits(results.data(), eligible.size());
             }
         }
 
@@ -3237,7 +3162,7 @@ private:
                 work &= 255U;
                 if (deadline_expired() || memory_limit_exceeded()) return false;
             }
-            return sweep_any(list, m, nullptr, feature, m, root_size,
+            return sweep_any(list, m, feature, m, root_size,
                              parent_counts, parent_sq, parent_impurity, left_counts,
                              right_counts, best, stop, reg_ptr);
         };
@@ -3658,17 +3583,7 @@ private:
         return false;
     }
 
-    std::optional<CacheEntry> cart_cache_lookup(
-        const std::vector<std::int32_t>& ids, int depth,
-        CartTransaction* transaction = nullptr) {
-        if (!transaction || !transaction->detached)
-            return cache_.lookup(ids, n_samples_, depth);
-        auto result = cache_.peek(ids, n_samples_, depth);
-        if (result) ++transaction->cache_hits;
-        return result;
-    }
-
-    // Same lookup through a key built once by the caller.
+    // Cache lookup through a key built once by the caller.
     std::optional<CacheEntry> cart_cache_lookup_key(
         const DatasetKey& key, std::size_t size, int depth,
         CartTransaction* transaction = nullptr) {
@@ -3681,20 +3596,12 @@ private:
     void store_state(const AoDataState& node) {
         if (node.key)
             cache_.store_search_key(*node.key, node.ids->size(), node.depth, node.dual, node.heuristic);
-        else
-            cache_.store_search(*node.ids, n_samples_, node.depth, node.dual, node.heuristic);
     }
 
     void store_solved_data_state(const AoDataState& node) {
-        if (!node.cached_solution) return;
-        if (node.key) {
-            cache_.store_solved_key(*node.key, node.ids->size(), node.depth,
-                                    node.primal, node.primal, node.cached_solution);
-        } else {
-            const DatasetKey key = cache_.make_key(*node.ids, n_samples_);
-            cache_.store_solved_key(key, node.ids->size(), node.depth,
-                                    node.primal, node.primal, node.cached_solution);
-        }
+        if (!node.cached_solution || !node.key) return;
+        cache_.store_solved_key(*node.key, node.ids->size(), node.depth,
+                                node.primal, node.primal, node.cached_solution);
     }
 
     void store_solved_shape_state(const AoShapeState& node) {
@@ -3714,6 +3621,47 @@ private:
 
     KeyPtr maybe_key(const std::vector<std::int32_t>& ids) const {
         return maybe_key(ids.data(), ids.size());
+    }
+
+    std::vector<std::shared_ptr<const FeatureContext>> rollout_legality_contexts(
+        std::shared_ptr<const std::vector<std::int32_t>> node_ids,
+        int depth, const Split& split, bool& aborted,
+        std::shared_ptr<const FeatureOrders> local_orders = {},
+        bool retain_local_orders = false) {
+        const int level = std::max(0, max_depth_ - depth);
+        const int candidate_count = candidate_counts_[std::min(
+            static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
+        return cart_candidates(
+            std::move(node_ids), candidate_count, true, &aborted, &split,
+            std::move(local_orders), retain_local_orders);
+    }
+
+    void combine_rollout_children(
+        CartRollout& result, const Split& split,
+        const std::vector<std::shared_ptr<const FeatureContext>>& contexts,
+        bool require_legality, const CartRollout& left, const CartRollout& right) const {
+        const double action_cost = lambda_ + (left.cost + right.cost);
+        if (action_cost < result.cost) {
+            result = {action_cost,
+                      left.complete && right.complete,
+                      require_legality
+                          && cart_split_is_legal(split, contexts)
+                          && left.legal && right.legal,
+                      false};
+        } else if (!left.complete || !right.complete) {
+            // Any cache substitution makes the whole rollout hybrid,
+            // even when the retained feasible action is this leaf.
+            // A hybrid rollout is informative only and never closes.
+            result.complete = result.legal = false;
+        }
+    }
+
+    void finalize_rollout(CartTransaction& transaction, int depth, double leaf_cost,
+                          const CartRollout& result, KeyPtr key, std::size_t m) const {
+        if (use_cache_) transaction.writes.push_back(
+            {depth, initial_data_dual(leaf_cost, depth), result.cost, std::move(key), m});
+        if (result.complete) ++transaction.complete_rollouts;
+        else ++transaction.hybrid_rollouts;
     }
 
     CartRollout cart_rollout_depth1_from_flat(
@@ -3738,12 +3686,8 @@ private:
             if (split_admitted(split)) {
                 std::vector<std::shared_ptr<const FeatureContext>> contexts;
                 if (require_legality) {
-                    const int level = std::max(0, max_depth_ - 1);
-                    const int candidate_count = candidate_counts_[std::min(
-                        static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
                     auto node_ids = std::make_shared<const std::vector<std::int32_t>>(ids, ids + m);
-                    contexts = cart_candidates(
-                        std::move(node_ids), candidate_count, true, &aborted, &split, {}, false);
+                    contexts = rollout_legality_contexts(std::move(node_ids), 1, split, aborted);
                     if (aborted) {
                         transaction.aborted = true;
                         return {0.0, false, false, true};
@@ -3776,33 +3720,18 @@ private:
                         finalize_classification_stats(wb.stats[next], child_m);
                     }
                     const double child_leaf = wb.stats[next].leaf_cost;
-                    if (use_cache_) transaction.writes.push_back(
-                        {{}, 0, initial_data_dual(child_leaf, 0),
-                         child_leaf, std::move(child_key), child_m});
-                    ++transaction.complete_rollouts;
-                    return {child_leaf, true, require_legality, false};
+                    CartRollout leaf_res{child_leaf, true, require_legality, false};
+                    finalize_rollout(transaction, 0, child_leaf, leaf_res, std::move(child_key), child_m);
+                    return leaf_res;
                 };
                 const CartRollout left = run_leaf_child(wb.left_ids[next].data(), nl, false);
                 if (left.aborted) return left;
                 const CartRollout right = run_leaf_child(wb.right_ids[next].data(), nr, true);
                 if (right.aborted) return right;
-                const double action_cost = lambda_ + (left.cost + right.cost);
-                if (action_cost < result.cost) {
-                    result = {action_cost,
-                              left.complete && right.complete,
-                              require_legality
-                                  && cart_split_is_legal(split, contexts)
-                                  && left.legal && right.legal,
-                              false};
-                } else if (!left.complete || !right.complete) {
-                    result.complete = result.legal = false;
-                }
+                combine_rollout_children(result, split, contexts, require_legality, left, right);
             }
         }
-        if (use_cache_) transaction.writes.push_back(
-            {{}, 1, initial_data_dual(leaf_cost, 1), result.cost, std::move(key), m});
-        if (result.complete) ++transaction.complete_rollouts;
-        else ++transaction.hybrid_rollouts;
+        finalize_rollout(transaction, 1, leaf_cost, result, std::move(key), m);
         return result;
     }
 
@@ -3826,12 +3755,8 @@ private:
             if (split_admitted(split)) {
                 std::vector<std::shared_ptr<const FeatureContext>> contexts;
                 if (require_legality) {
-                    const int level = std::max(0, max_depth_ - depth);
-                    const int candidate_count = candidate_counts_[std::min(
-                        static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
                     auto node_ids = std::make_shared<const std::vector<std::int32_t>>(ids, ids + m);
-                    contexts = cart_candidates(
-                        std::move(node_ids), candidate_count, true, &aborted, &split, {}, false);
+                    contexts = rollout_legality_contexts(std::move(node_ids), depth, split, aborted);
                     if (aborted) {
                         transaction.aborted = true;
                         return {0.0, false, false, true};
@@ -3883,33 +3808,18 @@ private:
                             wb, next, child_ids, child_m, child_live, depth - 1,
                             transaction, require_legality, std::move(child_key));
                     }
-                    if (use_cache_) transaction.writes.push_back(
-                        {{}, depth - 1, initial_data_dual(child_leaf, depth - 1),
-                         child_leaf, std::move(child_key), child_m});
-                    ++transaction.complete_rollouts;
-                    return {child_leaf, true, require_legality, false};
+                    CartRollout leaf_res{child_leaf, true, require_legality, false};
+                    finalize_rollout(transaction, depth - 1, child_leaf, leaf_res, std::move(child_key), child_m);
+                    return leaf_res;
                 };
                 const CartRollout left = run_child(wb.left_ids[next].data(), nl, false);
                 if (left.aborted) return left;
                 const CartRollout right = run_child(wb.right_ids[next].data(), nr, true);
                 if (right.aborted) return right;
-                const double action_cost = lambda_ + (left.cost + right.cost);
-                if (action_cost < result.cost) {
-                    result = {action_cost,
-                              left.complete && right.complete,
-                              require_legality
-                                  && cart_split_is_legal(split, contexts)
-                                  && left.legal && right.legal,
-                              false};
-                } else if (!left.complete || !right.complete) {
-                    result.complete = result.legal = false;
-                }
+                combine_rollout_children(result, split, contexts, require_legality, left, right);
             }
         }
-        if (use_cache_) transaction.writes.push_back(
-            {{}, depth, initial_data_dual(leaf_cost, depth), result.cost, std::move(key), m});
-        if (result.complete) ++transaction.complete_rollouts;
-        else ++transaction.hybrid_rollouts;
+        finalize_rollout(transaction, depth, leaf_cost, result, std::move(key), m);
         return result;
     }
 
@@ -3929,9 +3839,7 @@ private:
         const std::size_t m = ids->size();
         if (!key) key = maybe_key(*ids);
         if (allow_cache_lookup && use_cache_) {
-            if (const auto cached = key
-                    ? cart_cache_lookup_key(*key, m, depth, &transaction)
-                    : cart_cache_lookup(*ids, depth, &transaction)) {
+            if (const auto cached = cart_cache_lookup_key(*key, m, depth, &transaction)) {
                 ++transaction.hybrid_rollouts;
                 return {cached->heuristic, false, false, false};
             }
@@ -3976,12 +3884,8 @@ private:
             if (split_admitted(split)) {
                 std::vector<std::shared_ptr<const FeatureContext>> contexts;
                 if (require_legality) {
-                    const int level = std::max(0, max_depth_ - depth);
-                    const int candidate_count = candidate_counts_[std::min(
-                        static_cast<std::size_t>(level), candidate_counts_.size() - 1)];
-                    contexts = cart_candidates(
-                        ids, candidate_count, true, &aborted, &split,
-                        local_orders, retain_local_orders);
+                    contexts = rollout_legality_contexts(
+                        ids, depth, split, aborted, local_orders, retain_local_orders);
                     if (aborted) {
                         transaction.aborted = true;
                         return {0.0, false, false, true};
@@ -4043,40 +3947,22 @@ private:
                             wb, 1, child_ids, child_m, child_live, depth - 1,
                             transaction, require_legality, std::move(child_key));
                     }
-                    if (use_cache_) transaction.writes.push_back(
-                        {{}, depth - 1, initial_data_dual(child_leaf, depth - 1),
-                         child_leaf, std::move(child_key), child_m});
-                    ++transaction.complete_rollouts;
-                    return {child_leaf, true, require_legality, false};
+                    CartRollout leaf_res{child_leaf, true, require_legality, false};
+                    finalize_rollout(transaction, depth - 1, child_leaf, leaf_res, std::move(child_key), child_m);
+                    return leaf_res;
                 };
                 const CartRollout left = run_child(wb.left_ids[1].data(), nl, false);
                 if (left.aborted) return left;
                 const CartRollout right = run_child(wb.right_ids[1].data(), nr, true);
                 if (right.aborted) return right;
-                const double action_cost = lambda_ + (left.cost + right.cost);
-                if (action_cost < result.cost) {
-                    result = {action_cost,
-                              left.complete && right.complete,
-                              require_legality
-                                  && cart_split_is_legal(split, contexts)
-                                  && left.legal && right.legal,
-                              false};
-                } else if (!left.complete || !right.complete) {
-                    // Any cache substitution makes the whole rollout hybrid,
-                    // even when the retained feasible action is this leaf.
-                    // A hybrid rollout is informative only and never closes.
-                    result.complete = result.legal = false;
-                }
+                combine_rollout_children(result, split, contexts, require_legality, left, right);
             } else if (root_contexts) {
                 root_contexts->clear();
             }
         } else if (root_contexts) {
             root_contexts->clear();
         }
-        if (use_cache_) transaction.writes.push_back(
-            {ids, depth, initial_data_dual(leaf_cost, depth), result.cost, key, m});
-        if (result.complete) ++transaction.complete_rollouts;
-        else ++transaction.hybrid_rollouts;
+        finalize_rollout(transaction, depth, leaf_cost, result, std::move(key), m);
         return result;
     }
 
@@ -4106,18 +3992,13 @@ private:
     void commit_cart_transaction(const CartTransaction& transaction) {
         if (transaction.aborted) return;
         cache_.record_hits(transaction.cache_hits);
-        shape_cache_.record_hits(transaction.shape_cache_hits);
         data_solution_cache_hits_ += transaction.data_solution_cache_hits;
         shape_solution_cache_hits_ += transaction.shape_solution_cache_hits;
         cart_heuristic_time_ += transaction.heuristic_time;
         for (const auto& write : transaction.writes) {
             if (write.key)
                 cache_.store_cart_if_absent_key(
-                    *write.key, write.size ? write.size : write.ids->size(),
-                    write.depth, write.dual, write.heuristic);
-            else
-                cache_.store_cart_if_absent(
-                    *write.ids, n_samples_, write.depth, write.dual, write.heuristic);
+                    *write.key, write.size, write.depth, write.dual, write.heuristic);
         }
         complete_cart_rollouts_ += transaction.complete_rollouts;
         hybrid_cart_rollouts_ += transaction.hybrid_rollouts;
@@ -4356,10 +4237,8 @@ private:
         bool cache_hit = false;
         result.key = maybe_key(*result.ids);
         if (use_cache_) {
-            if (const auto cached = result.key
-                    ? cart_cache_lookup_key(*result.key, result.ids->size(), depth,
-                                            expansion_transaction)
-                    : cart_cache_lookup(*result.ids, depth, expansion_transaction)) {
+            if (const auto cached = cart_cache_lookup_key(
+                    *result.key, result.ids->size(), depth, expansion_transaction)) {
                 cache_hit = true;
                 if (cached->solved && cached->optimal_action) {
                     result.solved = true;
@@ -4424,9 +4303,8 @@ private:
         if (depth == 0 || leaf_cost == 0.0) return leaf_cost;
         KeyPtr key = maybe_key(*ids);
         if (use_cache_) {
-            if (const auto cached = key
-                    ? cart_cache_lookup_key(*key, ids->size(), depth, &transaction)
-                    : cart_cache_lookup(*ids, depth, &transaction)) {
+            if (const auto cached = cart_cache_lookup_key(
+                    *key, ids->size(), depth, &transaction)) {
                 ++transaction.hybrid_rollouts;
                 return cached->heuristic;
             }
@@ -4507,8 +4385,6 @@ private:
             if (const auto cached = shape_cache_.peek(
                     depth, current.context->parent_ids->size(),
                     current.context->feature, *parent_key, sp_key)) {
-                if (transaction.detached) ++transaction.shape_cache_hits;
-                else shape_cache_.record_hits(1);
                 if (cached->solved && cached->optimal_action) {
                     AoShapeState result;
                     result.shape = std::move(current);
@@ -4903,6 +4779,49 @@ private:
         return std::nullopt;
     }
 
+    static void merge_cart_transaction(CartTransaction& dst, CartTransaction& src) {
+        for (auto& write : src.writes) dst.writes.push_back(std::move(write));
+        dst.complete_rollouts += src.complete_rollouts;
+        dst.hybrid_rollouts += src.hybrid_rollouts;
+        dst.cache_hits += src.cache_hits;
+        dst.data_solution_cache_hits += src.data_solution_cache_hits;
+        dst.shape_solution_cache_hits += src.shape_solution_cache_hits;
+        dst.heuristic_time += src.heuristic_time;
+    }
+
+    std::optional<std::vector<ShapeId>> allocate_shapes_or_rollback(
+        std::vector<AoShapeState>& candidates, std::size_t& work) {
+        std::vector<ShapeId> allocated;
+        allocated.reserve(candidates.size());
+        for (auto& candidate : candidates) {
+            if (poll_search_work(work++)) {
+                for (const ShapeId child : allocated)
+                    release_ao_subgraph({AoKind::shape, child.slot});
+                return std::nullopt;
+            }
+            allocated.push_back(allocate_shape(std::move(candidate)));
+        }
+        if (search_interrupted()) {
+            for (const ShapeId child : allocated)
+                release_ao_subgraph({AoKind::shape, child.slot});
+            return std::nullopt;
+        }
+        return allocated;
+    }
+
+    void cache_solved_shapes(const std::vector<ShapeId>& ids) {
+        if (!use_cache_) return;
+        for (const ShapeId child : ids) {
+            auto& child_node = shape_state(child);
+            if (child_node.solved && !child_node.cached_solution
+                && child_node.parent_key && child_node.depth > 1) {
+                child_node.cached_solution = std::make_shared<const Tree>(
+                    reconstruct_ao_shape(child));
+                store_solved_shape_state(child_node);
+            }
+        }
+    }
+
     bool expand_ao_data(DataId id) {
         if (search_stopped()) return false;
         auto& node = data(id);
@@ -4962,14 +4881,10 @@ private:
                 const int n_bins = static_cast<int>(context->thresholds.size()) + 1;
                 std::vector<std::uint8_t> split(static_cast<std::size_t>(n_bins), 0);
                 std::fill(split.begin(), split.begin() + cut + 1, 1);
-                auto candidate = make_shape(context, std::move(split), {cut});
-                if (!candidate) {
-                    transaction.aborted = true;
-                    return;
-                }
-                if (!candidate->left.size || !candidate->right.size) return;
+                Shape candidate = make_shape(context, std::move(split), {cut});
+                if (!candidate.left.size || !candidate.right.size) return;
                 auto state = make_ao_shape(
-                    std::move(*candidate), node.depth,
+                    std::move(candidate), node.depth,
                     {AoKind::data, id.slot}, transaction, ro_parent, node.key);
                 if (!state) {
                     transaction.aborted = true;
@@ -4978,17 +4893,8 @@ private:
                 results[index] = std::move(*state);
             });
             for (std::size_t index = 0; index < task_count; ++index) {
-                auto& transaction = transactions[index];
-                if (transaction.aborted) return false;
-                for (auto& write : transaction.writes)
-                    cart_transaction.writes.push_back(std::move(write));
-                cart_transaction.complete_rollouts += transaction.complete_rollouts;
-                cart_transaction.hybrid_rollouts += transaction.hybrid_rollouts;
-                cart_transaction.cache_hits += transaction.cache_hits;
-                cart_transaction.data_solution_cache_hits += transaction.data_solution_cache_hits;
-                cart_transaction.shape_cache_hits += transaction.shape_cache_hits;
-                cart_transaction.shape_solution_cache_hits += transaction.shape_solution_cache_hits;
-                cart_transaction.heuristic_time += transaction.heuristic_time;
+                if (transactions[index].aborted) return false;
+                merge_cart_transaction(cart_transaction, transactions[index]);
                 if (results[index]) candidates.push_back(std::move(*results[index]));
             }
         } else {
@@ -4998,11 +4904,10 @@ private:
                     if (poll_search_work(work++)) return false;
                     std::vector<std::uint8_t> split(static_cast<std::size_t>(n_bins), 0);
                     std::fill(split.begin(), split.begin() + cut + 1, 1);
-                    auto candidate = make_shape(context, std::move(split), {cut});
-                    if (!candidate) return false;
-                    if (!candidate->left.size || !candidate->right.size) continue;
+                    Shape candidate = make_shape(context, std::move(split), {cut});
+                    if (!candidate.left.size || !candidate.right.size) continue;
                     auto state = make_ao_shape(
-                        std::move(*candidate), node.depth,
+                        std::move(candidate), node.depth,
                         {AoKind::data, id.slot}, cart_transaction, ro_parent, node.key);
                     if (!state || cart_transaction.aborted) return false;
                     candidates.push_back(std::move(*state));
@@ -5011,42 +4916,19 @@ private:
         }
         if (search_interrupted()) return false;
 
-        std::vector<ShapeId> allocated;
-        allocated.reserve(candidates.size());
-        for (auto& candidate : candidates) {
-            if (poll_search_work(work++)) {
-                for (const ShapeId child : allocated)
-                    release_ao_subgraph({AoKind::shape, child.slot});
-                return false;
-            }
-            allocated.push_back(allocate_shape(std::move(candidate)));
-        }
-        if (search_interrupted()) {
-            for (const ShapeId child : allocated)
-                release_ao_subgraph({AoKind::shape, child.slot});
-            return false;
-        }
+        auto allocated = allocate_shapes_or_rollback(candidates, work);
+        if (!allocated) return false;
 
         std::vector<ShapeEdge> actions;
-        actions.reserve(allocated.size());
-        for (const ShapeId child : allocated) actions.push_back({child, true});
+        actions.reserve(allocated->size());
+        for (const ShapeId child : *allocated) actions.push_back({child, true});
         node.actions = std::move(actions);
         node.contexts.clear();
         node.orders.reset();
         node.contexts_ready = true;
         node.expanded = true;
         commit_cart_transaction(cart_transaction);
-        if (use_cache_) {
-            for (const ShapeId child : allocated) {
-                auto& child_node = shape_state(child);
-                if (child_node.solved && !child_node.cached_solution
-                    && child_node.parent_key && child_node.depth > 1) {
-                    child_node.cached_solution = std::make_shared<const Tree>(
-                        reconstruct_ao_shape(child));
-                    store_solved_shape_state(child_node);
-                }
-            }
-        }
+        cache_solved_shapes(*allocated);
         if (parallel_batch) ++parallel_candidate_batches_published_;
         backup_ao_data(id);
         return true;
@@ -5095,16 +4977,12 @@ private:
                         }
                         refined_split[static_cast<std::size_t>(bin)] ^= 1;
                     }
-                    auto refined = make_shape(owner_shape.context, std::move(refined_split),
-                                              owner_shape.change_points);
-                    if (!refined) {
-                        transaction.aborted = true;
-                        return;
-                    }
-                    refined->change_points.push_back(new_point);
-                    if (!refined->left.size || !refined->right.size) return;
+                    Shape refined = make_shape(owner_shape.context, std::move(refined_split),
+                                               owner_shape.change_points);
+                    refined.change_points.push_back(new_point);
+                    if (!refined.left.size || !refined.right.size) return;
                     auto state = make_ao_shape(
-                        std::move(*refined), depth,
+                        std::move(refined), depth,
                         {AoKind::shape, id.slot}, transaction, ro_parent, owner_key);
                     if (!state) {
                         transaction.aborted = true;
@@ -5113,17 +4991,8 @@ private:
                     results[index] = std::move(*state);
                 });
                 for (std::size_t index = 0; index < task_count; ++index) {
-                    auto& transaction = transactions[index];
-                    if (transaction.aborted) return false;
-                    for (auto& write : transaction.writes)
-                        cart_transaction.writes.push_back(std::move(write));
-                    cart_transaction.complete_rollouts += transaction.complete_rollouts;
-                    cart_transaction.hybrid_rollouts += transaction.hybrid_rollouts;
-                    cart_transaction.cache_hits += transaction.cache_hits;
-                    cart_transaction.data_solution_cache_hits += transaction.data_solution_cache_hits;
-                    cart_transaction.shape_cache_hits += transaction.shape_cache_hits;
-                    cart_transaction.shape_solution_cache_hits += transaction.shape_solution_cache_hits;
-                    cart_transaction.heuristic_time += transaction.heuristic_time;
+                    if (transactions[index].aborted) return false;
+                    merge_cart_transaction(cart_transaction, transactions[index]);
                     if (results[index]) refinements.push_back(std::move(*results[index]));
                 }
             } else {
@@ -5134,13 +5003,12 @@ private:
                         if (poll_search_work(work++)) return false;
                         refined_split[static_cast<std::size_t>(bin)] ^= 1;
                     }
-                    auto refined = make_shape(owner_shape.context, std::move(refined_split),
-                                              owner_shape.change_points);
-                    if (!refined) return false;
-                    refined->change_points.push_back(new_point);
-                    if (!refined->left.size || !refined->right.size) continue;
+                    Shape refined = make_shape(owner_shape.context, std::move(refined_split),
+                                               owner_shape.change_points);
+                    refined.change_points.push_back(new_point);
+                    if (!refined.left.size || !refined.right.size) continue;
                     auto state = make_ao_shape(
-                        std::move(*refined), depth,
+                        std::move(refined), depth,
                         {AoKind::shape, id.slot}, cart_transaction, ro_parent, owner_key);
                     if (!state || cart_transaction.aborted) return false;
                     refinements.push_back(std::move(*state));
@@ -5150,20 +5018,8 @@ private:
         if (search_interrupted()) return false;
 
         const CommitId commit_id = allocate_commit(std::move(*commit));
-        std::vector<ShapeId> refinement_ids;
-        refinement_ids.reserve(refinements.size());
-        for (auto& refinement : refinements) {
-            if (poll_search_work(work++)) {
-                for (const ShapeId child : refinement_ids)
-                    release_ao_subgraph({AoKind::shape, child.slot});
-                release_ao_subgraph({AoKind::commit, commit_id.slot});
-                return false;
-            }
-            refinement_ids.push_back(allocate_shape(std::move(refinement)));
-        }
-        if (search_interrupted()) {
-            for (const ShapeId child : refinement_ids)
-                release_ao_subgraph({AoKind::shape, child.slot});
+        auto refinement_ids = allocate_shapes_or_rollback(refinements, work);
+        if (!refinement_ids) {
             release_ao_subgraph({AoKind::commit, commit_id.slot});
             return false;
         }
@@ -5171,21 +5027,11 @@ private:
         auto& node = shape_state(id);
         node.commit = commit_id;
         node.commit_active = true;
-        node.refinements.reserve(refinement_ids.size());
-        for (const ShapeId child : refinement_ids) node.refinements.push_back({child, true});
+        node.refinements.reserve(refinement_ids->size());
+        for (const ShapeId child : *refinement_ids) node.refinements.push_back({child, true});
         node.expanded = true;
         commit_cart_transaction(cart_transaction);
-        if (use_cache_) {
-            for (const ShapeId child : refinement_ids) {
-                auto& child_node = shape_state(child);
-                if (child_node.solved && !child_node.cached_solution
-                    && child_node.parent_key && child_node.depth > 1) {
-                    child_node.cached_solution = std::make_shared<const Tree>(
-                        reconstruct_ao_shape(child));
-                    store_solved_shape_state(child_node);
-                }
-            }
-        }
+        cache_solved_shapes(*refinement_ids);
         if (parallel_batch) ++parallel_candidate_batches_published_;
         backup_ao_shape(id);
         return true;
@@ -5344,11 +5190,11 @@ private:
     bool fitted_ = false;
     bool regression_ = false;
     std::size_t n_samples_ = 0, n_features_ = 0, n_classes_ = 0;
-    std::vector<double> x_;
+    std::size_t predict_threads_ = 1;
     std::vector<std::int32_t> y_;
     std::vector<double> targets_;
     std::shared_ptr<const FeatureOrders> order_;
-    double lambda_ = 0.0, alpha_ = 0.0, heuristic_ = 0.0, primal_ = 0.0, dual_ = 0.0;
+    double lambda_ = 0.0, alpha_ = 0.0, primal_ = 0.0, dual_ = 0.0;
     double time_limit_seconds_ = 0.0;
     double search_time_ = 0.0, fit_time_ = 0.0, preprocessing_time_ = 0.0;
     double postprocessing_time_ = 0.0, cart_heuristic_time_ = 0.0;
@@ -5359,6 +5205,7 @@ private:
     std::vector<int> candidate_counts_;
     bool solved_ = false, root_cart_completed_ = false;
     std::size_t cart_reconstructions_ = 0, complete_cart_rollouts_ = 0, hybrid_cart_rollouts_ = 0;
+    std::size_t cache_hits_ = 0, cache_stores_ = 0;
     std::size_t data_solution_cache_hits_ = 0, shape_solution_cache_hits_ = 0;
     std::size_t parallel_candidate_batches_started_ = 0;
     std::size_t parallel_candidate_batches_published_ = 0;
@@ -5366,7 +5213,7 @@ private:
     std::atomic<bool> cancellation_requested_{false}, memory_stop_requested_{false};
     std::int64_t memory_byte_limit_ = -1;
     WorkerRuntime* worker_runtime_ = nullptr;
-    std::vector<double> xt_;  // column-major copy of x_ for the split sweeps
+    std::vector<double> xt_;  // column-major training features (cleared post-fit)
     std::vector<std::string> feature_names_;
     SubproblemCache cache_;
     ShapeStateCache shape_cache_;
@@ -5378,13 +5225,17 @@ private:
     std::chrono::steady_clock::time_point search_started_;
     std::chrono::steady_clock::time_point search_deadline_;
     Tree tree_;
+    FlatTree flat_tree_;
 };
 
 }  // namespace
 
 PYBIND11_MODULE(_literati, module) {
     py::class_<LeafEngine>(module, "LeafEngine")
-        .def(py::init<>()).def("fit", &LeafEngine::fit).def("predict", &LeafEngine::predict)
+        .def(py::init<>()).def("fit", &LeafEngine::fit)
+        .def("predict", &LeafEngine::predict, py::arg("X"), py::arg("check_finite") = true)
+        .def("predict_class_indices", &LeafEngine::predict_class_indices,
+             py::arg("X"), py::arg("check_finite") = true)
         .def("export_tree", &LeafEngine::export_tree).def_property_readonly("primal", &LeafEngine::primal)
         .def_property_readonly("dual", &LeafEngine::dual).def_property_readonly("depth", &LeafEngine::depth)
         .def_property_readonly("n_leaves", &LeafEngine::n_leaves).def_property_readonly("solved", &LeafEngine::solved)

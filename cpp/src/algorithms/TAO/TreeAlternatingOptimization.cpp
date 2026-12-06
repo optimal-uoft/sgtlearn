@@ -246,6 +246,7 @@ bool optimizeNodeInPlace(
     node.numPartitions = k;
     node.informationGain = 0.0;
     adapter.refreshNodeBinMetadata(node, samples);
+    adapter.compileInferencePlan();
     return true;
   }
   if (haveSingle && bestSingleScore > currScore &&
@@ -258,6 +259,7 @@ bool optimizeNodeInPlace(
     node.binToPartition = std::move(bestBinToPartition);
     node.numPartitions = k;
     adapter.refreshNodeBinMetadata(node, samples);
+    adapter.compileInferencePlan();
     return true;
   }
   if (havePair && bestPairScore > currScore &&
@@ -271,6 +273,7 @@ bool optimizeNodeInPlace(
     node.binToPartition = std::move(bestPairBinToPartition);
     node.numPartitions = k;
     adapter.refreshNodeBinMetadata(node, samples);
+    adapter.compileInferencePlan();
     return true;
   }
   return false;

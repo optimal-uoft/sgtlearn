@@ -95,6 +95,8 @@ void RegressionTaoAdapter::recomputeLeafStats(
     if (ni < regressionTree_.leafNumSamples.size())
       regressionTree_.leafNumSamples[ni] = cols.size();
   }
+  regressionTree_.refreshLeafCaches();
+  regressionTree_.compileInferencePlan();
 }
 
 void RegressionTaoAdapter::refreshNodeBinMetadata(

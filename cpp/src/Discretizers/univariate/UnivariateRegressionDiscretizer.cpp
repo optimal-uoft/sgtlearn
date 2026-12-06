@@ -9,27 +9,6 @@
 #include "Discretizers/univariate/UnivariateRegressionDiscretizer.h"
 #include "Splitters/univariate/AbsoluteErrorSplitter.h"
 
-namespace {
-
-arma::frowvec sortedSampleWeights(const arma::uvec &sortedOrder,
-                                  const arma::Row<float> &sampleWeights) {
-  arma::frowvec w(sortedOrder.n_elem);
-  if (sampleWeights.n_elem == 0) {
-    w.ones();
-    return w;
-  }
-  for (arma::uword i = 0; i < sortedOrder.n_elem; ++i) {
-    const arma::uword idx = sortedOrder(i);
-    if (idx >= sampleWeights.n_elem)
-      throw std::invalid_argument(
-          "sample_weights index out of range for training sample order");
-    w(i) = sampleWeights(idx);
-  }
-  return w;
-}
-
-} // namespace
-
 template <TRegressionSplitter TSplitter>
 void UnivariateRegressionDiscretizer<TSplitter>::Train(
     const arma::fmat &X, arma::uvec &features, const arma::Mat<float> &y,
@@ -49,7 +28,6 @@ void UnivariateRegressionDiscretizer<TSplitter>::Train(
   // NaN bucket: aggregate the non-finite tail as ``[output][Σw·y, Σw·y²]``.
   // The inner tree below is fit on finite values only, so the splitter operates
   // on N_numeric = N - N_nan samples and min_samples_leaf applies to numerics.
-  this->nanSeen_ = (n_finite < X.n_cols);
   this->nanNumSamples_ = 0;
   this->nanNodeWeight_ = 0.0;
   this->nanInSampleIndices_.clear();
@@ -80,7 +58,7 @@ void UnivariateRegressionDiscretizer<TSplitter>::Train(
   for (arma::uword i = 0; i < n_finite; ++i)
     sortedX(i) = X(this->feature, finiteOrder(i));
   arma::frowvec sortedWeights =
-      sortedSampleWeights(finiteOrder, sampleWeights);
+      this->sortedSampleWeights(finiteOrder, sampleWeights);
 
   TSplitter splitter(sortedX, sortedWeights, sortedY);
   this->buildTree(splitter, minLeafSize, minGainSplit, maxDepth, maxLeafNodes);

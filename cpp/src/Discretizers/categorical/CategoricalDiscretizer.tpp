@@ -191,7 +191,6 @@ void CategoricalDiscretizer<StatsT, PredictT>::appendNanRoutingBin(
   this->leafStats_.push_back(splitter.statsForSamples(samples));
   this->leafNumSamples_.push_back(samples.size());
   this->leafNodeWeights_.push_back(splitter.totalWeight(samples));
-  binPredictions_.push_back(splitter.predict(samples));
 }
 
 template <typename StatsT, typename PredictT>
@@ -201,7 +200,6 @@ void CategoricalDiscretizer<StatsT, PredictT>::processLeaves(
     throw std::runtime_error("tree must be fit before leaves are processed");
 
   this->inSampleDiscretizations_.clear();
-  binPredictions_.clear();
   this->leafStats_.clear();
   this->leafNumSamples_.clear();
   this->leafNodeWeights_.clear();
@@ -217,7 +215,6 @@ void CategoricalDiscretizer<StatsT, PredictT>::processLeaves(
       return true;
     });
     this->inSampleDiscretizations_.push_back(leaf.samples);
-    binPredictions_.push_back(splitter.predict(leaf.samples));
     this->leafStats_.push_back(splitter.statsForSamples(leaf.samples));
     this->leafNumSamples_.push_back(leaf.samples.size());
     this->leafNodeWeights_.push_back(splitter.totalWeight(leaf.samples));

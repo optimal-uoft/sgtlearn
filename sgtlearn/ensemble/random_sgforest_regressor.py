@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+from joblib import Parallel, delayed
 from sklearn.base import RegressorMixin
-from sklearn.utils.validation import check_X_y
 
 from sgtlearn._multioutput import as_native_float32, squeeze_outputs
 from sgtlearn._weights import normalize_sample_weight
-from sgtlearn.base import SGTRegressor, _as_native_X
+from sgtlearn.base import SGTRegressor, _as_native_X, _check_regression_X_y
 from sgtlearn.ensemble._random_sgforest import RandomSGForest
+
+
+def _accumulate_reg_chunk(
+    estimators: Sequence[SGTRegressor], X32: np.ndarray, n_outputs: int
+) -> np.ndarray:
+    acc = np.zeros((X32.shape[0], n_outputs), dtype=np.float64)
+    for est in estimators:
+        acc += est._predict_native_2d(X32)
+    return acc
 
 
 class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
@@ -191,17 +201,7 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
     def _check_X_y(
         self, X: np.ndarray, y: np.ndarray, sample_weight: np.ndarray | None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        X, y = check_X_y(
-            X,
-            y,
-            accept_sparse=False,
-            dtype=np.float64,
-            ensure_all_finite="allow-nan",
-            y_numeric=True,
-            multi_output=True,
-        )
-        if np.isnan(np.asarray(y, dtype=np.float64)).any():
-            raise ValueError("Input y contains NaN.")
+        X, y = _check_regression_X_y(X, y)
         as_native_float32(y, "y")  # Validate without rounding before target scaling.
         return (
             _as_native_X(X),
@@ -220,12 +220,18 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         """
         X32 = self._check_predict_X(X)
         n_outputs = self.n_outputs_
-        acc = np.zeros((X32.shape[0], n_outputs), dtype=np.float64)
-        for est in self.estimators_:
-            pred = np.asarray(est._predict_native(X32), dtype=np.float64)
-            if pred.ndim == 1:
-                pred = pred.reshape(-1, 1)
-            acc += pred
+        n_jobs = self._predict_n_jobs(X32.shape[0])
+        if n_jobs == 1:
+            acc = _accumulate_reg_chunk(self.estimators_, X32, n_outputs)
+        else:
+            chunks = [self.estimators_[i::n_jobs] for i in range(n_jobs)]
+            parts = Parallel(n_jobs=n_jobs, prefer="threads")(
+                delayed(_accumulate_reg_chunk)(chunk, X32, n_outputs)
+                for chunk in chunks
+            )
+            acc = parts[0]
+            for part in parts[1:]:
+                acc += part
         acc /= float(len(self.estimators_))
         return squeeze_outputs(acc, n_outputs)
 

@@ -12,6 +12,7 @@ drawn as colored text with the predicted class / value.
 from __future__ import annotations
 
 import html
+from collections import deque
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
@@ -71,10 +72,7 @@ def export_text(
 
     def leaf_text(node: dict) -> str:
         if not isinstance(estimator, SGTClassifier):
-            value = node["value"]
-            if isinstance(value, (list, tuple)):
-                return f"value: {_fmt_list(value, decimals)}"
-            return f"value: {value:z.{decimals}f}"
+            return f"value: {_format_regression_value(node['value'], decimals)}"
         counts = node["class_counts"]
         text = "class: " + _majority_class(counts, names_per_output)
         if show_weights:
@@ -182,10 +180,8 @@ def export_graphviz(
                 "value = " + _per_output([_fmt_list(c, decimals) for c in counts])
             )
             lines.append("class = " + _majority_class(counts, names_per_output))
-        elif isinstance(node["value"], (list, tuple)):
-            lines.append(f"value = {_fmt_list(node['value'], decimals)}")
         elif node["value"] is not None:
-            lines.append(f"value = {node['value']:z.{decimals}f}")
+            lines.append(f"value = {_format_regression_value(node['value'], decimals)}")
         return lines
 
     leaf_style = '"filled, rounded"' if filled else '"rounded"'
@@ -517,14 +513,23 @@ def _pair_axis_layout(
     return cells, sizes, extent
 
 
-def _pair_cell_index(row: np.ndarray, axis: dict, cells: list[object]) -> int:
+def _pair_cell_index(
+    row: np.ndarray,
+    axis: dict,
+    cells: list[object],
+    *,
+    mids: np.ndarray | None = None,
+    cols: list[int] | None = None,
+) -> int:
     """Index in ``cells`` of the cell that ``row`` falls in along ``axis``."""
     if _pair_axis_missing(row, axis):
         return cells.index(None)
-    cols = [int(c) for c in axis["columns"]]
+    if cols is None:
+        cols = [int(c) for c in axis["columns"]]
     if axis["kind"] == "categorical":
         return cells.index(_active_onehot_column(row, cols))
-    mids = np.array([c for c in cells if c not in ("gap", None)], dtype=float)
+    if mids is None:
+        mids = np.array([c for c in cells if c not in ("gap", None)], dtype=float)
     return int(np.argmin(np.abs(mids - row[cols[0]])))
 
 
@@ -562,13 +567,14 @@ def _pair_panel(
     if x_ext is None:  # widen category columns to fit their labels
         x_px = [max(w, _label_px(cell_label(v))) for w, v in zip(x_px, xs)]
 
+    inner = {int(node_entry["id"]): node_entry for node_entry in node["pair_inner_tree"]}
     part = [
         [
             (
                 None
                 if "gap" in (xv, yv)
                 else _route_pair_partition(
-                    node, _pair_cell_row(node, x_axis, xv, y_axis, yv)
+                    node, _pair_cell_row(node, x_axis, xv, y_axis, yv), inner=inner
                 )
             )
             for xv in xs
@@ -577,12 +583,25 @@ def _pair_panel(
     ]
     x_counts, y_counts = [0] * len(xs), [0] * len(ys)
     occupied = set()
-    for row in rows if rows is not None else []:
-        i = _pair_cell_index(row, x_axis, xs)
-        j = _pair_cell_index(row, y_axis, ys)
-        x_counts[i] += 1
-        y_counts[j] += 1
-        occupied.add((i, j))
+    if rows is not None and len(rows) > 0:
+        x_cols = [int(c) for c in x_axis["columns"]]
+        y_cols = [int(c) for c in y_axis["columns"]]
+        x_mids = (
+            np.array([c for c in xs if c not in ("gap", None)], dtype=float)
+            if x_axis["kind"] == "continuous"
+            else None
+        )
+        y_mids = (
+            np.array([c for c in ys if c not in ("gap", None)], dtype=float)
+            if y_axis["kind"] == "continuous"
+            else None
+        )
+        for row in rows:
+            i = _pair_cell_index(row, x_axis, xs, mids=x_mids, cols=x_cols)
+            j = _pair_cell_index(row, y_axis, ys, mids=y_mids, cols=y_cols)
+            x_counts[i] += 1
+            y_counts[j] += 1
+            occupied.add((i, j))
 
     def switches(lines: list[list[int | None]]) -> list[int]:
         """Cells ``i`` (of the first ``n``) whose color differs from ``i - 1``."""
@@ -690,9 +709,11 @@ def _pair_panel(
 
 def _pair_axis_thresholds(node: dict, a: int) -> list[float]:
     return sorted(
-        float(s["threshold"])
-        for s in node["pair_inner_tree"]
-        if not s["is_leaf"] and int(s["axis"]) == a and s["kind"] == "continuous"
+        {
+            float(s["threshold"])
+            for s in node["pair_inner_tree"]
+            if not s["is_leaf"] and int(s["axis"]) == a and s["kind"] == "continuous"
+        }
     )
 
 
@@ -782,13 +803,20 @@ def _validate_X(estimator: Any, X: Any) -> np.ndarray | None:
 def _prepare_export(
     estimator: Any,
     feature_names: Sequence[str] | None,
-    class_names: Sequence[Any] | None,
+    class_names: Any,
     caller: str,
+    *,
+    default_class_indices: bool = False,
+    validate_feature_names: bool = True,
 ) -> tuple[dict, list[str], Callable[[Sequence[int]], str], list[Any]]:
     """Validate inputs shared by the exporters and resolve display names."""
     _check_fitted_sgt(estimator, caller)
     n_features = estimator.n_features_in_ or 0
-    if feature_names is not None and len(feature_names) != n_features:
+    if (
+        validate_feature_names
+        and feature_names is not None
+        and len(feature_names) != n_features
+    ):
         raise ValueError(
             f"feature_names has {len(feature_names)} entries, but the estimator "
             f"was fit on {n_features} features"
@@ -806,11 +834,35 @@ def _prepare_export(
             prefer_logical_name=feature_names is None,
         )
 
-    names: Any = class_names
-    if names is None:
-        names = getattr(estimator, "classes_", None)
-    names_per_output: list[Any] = [names] if tree["num_outputs"] == 1 else names
+    if default_class_indices:
+        if not isinstance(estimator, SGTClassifier):
+            names_per_output: list[Any] = []
+        elif class_names in (None, False):
+            names_per_output = [
+                [str(c) for c in range(k)] for k in tree["num_classes"]
+            ]
+        else:
+            names: Any = (
+                estimator.classes_ if class_names is True else class_names
+            )
+            raw_per_output = [names] if tree["num_outputs"] == 1 else names
+            names_per_output = [[str(c) for c in n] for n in raw_per_output]
+    else:
+        names = class_names
+        if names is None:
+            names = getattr(estimator, "classes_", None)
+        names_per_output = [names] if tree["num_outputs"] == 1 else names
     return tree, feat_names, group_label, names_per_output
+
+
+def _format_regression_value(
+    value: Any, decimals: int, *, none_text: str = ""
+) -> str:
+    if value is None:
+        return none_text
+    if isinstance(value, (list, tuple)):
+        return _fmt_list(value, decimals)
+    return f"{value:z.{decimals}f}"
 
 
 def _majority_class(counts: Sequence[Sequence[float]], names_per_output: list) -> str:
@@ -1154,9 +1206,12 @@ def _pair_axis_missing(row: np.ndarray, axis: dict) -> bool:
     return _active_onehot_column(row, columns) is None
 
 
-def _route_pair_bin(node: dict, row: np.ndarray) -> int:
+def _route_pair_bin(
+    node: dict, row: np.ndarray, *, inner: dict[int, dict] | None = None
+) -> int:
     """Replay one exported pair router exactly."""
-    inner = {int(n["id"]): n for n in node["pair_inner_tree"]}
+    if inner is None:
+        inner = {int(n["id"]): n for n in node["pair_inner_tree"]}
     axes = node["pair_axes"]
     current = 0
     while not inner[current]["is_leaf"]:
@@ -1176,8 +1231,10 @@ def _route_pair_bin(node: dict, row: np.ndarray) -> int:
     return int(inner[current]["bin"])
 
 
-def _route_pair_partition(node: dict, row: np.ndarray) -> int:
-    return int(node["bin_to_partition"][_route_pair_bin(node, row)])
+def _route_pair_partition(
+    node: dict, row: np.ndarray, *, inner: dict[int, dict] | None = None
+) -> int:
+    return int(node["bin_to_partition"][_route_pair_bin(node, row, inner=inner)])
 
 
 def _merge_routing_regions(
@@ -1242,9 +1299,9 @@ def _route_samples(tree: dict, X) -> dict[int, Any]:
     n = X_arr.shape[0]
 
     reach: dict[int, np.ndarray] = {root: np.arange(n, dtype=np.int64)}
-    queue = [root]
+    queue = deque([root])
     while queue:
-        nid = queue.pop(0)
+        nid = queue.popleft()
         node = nodes_by_id[nid]
         if node["is_leaf"]:
             continue
@@ -1256,8 +1313,12 @@ def _route_samples(tree: dict, X) -> dict[int, Any]:
             continue
         feature = node.get("feature")
         if _is_pair_node(node):
+            inner = {int(n["id"]): n for n in node["pair_inner_tree"]}
             part_idx = np.fromiter(
-                (_route_pair_partition(node, X_arr[int(row_i)]) for row_i in rows),
+                (
+                    _route_pair_partition(node, X_arr[int(row_i)], inner=inner)
+                    for row_i in rows
+                ),
                 dtype=np.int64,
                 count=rows.size,
             )
@@ -1435,21 +1496,10 @@ def _draw_leaf_text(
         assert class_names is not None
         counts_by_output = node.get("class_counts") or []
         primary = (
-            _per_output(
-                [
-                    class_names[o][int(np.argmax(counts))]
-                    for o, counts in enumerate(counts_by_output)
-                ]
-            )
-            if counts_by_output
-            else ""
+            _majority_class(counts_by_output, class_names) if counts_by_output else ""
         )
-    elif node["value"] is None:
-        primary = "…"
-    elif isinstance(node["value"], (list, tuple)):
-        primary = _fmt_list(node["value"], precision)
     else:
-        primary = f"{node['value']:z.{precision}f}"
+        primary = _format_regression_value(node["value"], precision, none_text="…")
 
     bold = host_ax.text(
         x,
@@ -1485,6 +1535,31 @@ def _draw_leaf_text(
         artists.append(sub)
 
     return artists
+
+
+def _style_inset_spines(inset: Any) -> None:
+    inset.set_yticks([])
+    for spine in ("top", "right", "left"):
+        inset.spines[spine].set_visible(False)
+    inset.spines["bottom"].set_linewidth(0.5)
+
+
+def _annotate_node_samples(
+    inset: Any, n_samples: int, fontsize: int | None, label: str
+) -> Any | None:
+    if label == "none":
+        return None
+    annot_fs = (fontsize - 2) if isinstance(fontsize, int) else None
+    return inset.text(
+        1.0,
+        1.0,
+        f"n={n_samples}",
+        transform=inset.transAxes,
+        ha="right",
+        va="top",
+        fontsize=annot_fs,
+        color="#444444",
+    )
 
 
 def _draw_internal_panel_categorical(
@@ -1557,26 +1632,9 @@ def _draw_internal_panel_categorical(
         rotation=30,
         ha="right",
     )
-    inset.set_yticks([])
-    for spine in ("top", "right", "left"):
-        inset.spines[spine].set_visible(False)
-    inset.spines["bottom"].set_linewidth(0.5)
-
-    extra: list = []
-    if label != "none":
-        annot_fs = (fontsize - 2) if isinstance(fontsize, int) else None
-        annot = inset.text(
-            1.0,
-            1.0,
-            f"n={node['n_samples']}",
-            transform=inset.transAxes,
-            ha="right",
-            va="top",
-            fontsize=annot_fs,
-            color="#444444",
-        )
-        extra.append(annot)
-    return [inset, *extra]
+    _style_inset_spines(inset)
+    annot = _annotate_node_samples(inset, node["n_samples"], fontsize, label)
+    return [inset, annot] if annot is not None else [inset]
 
 
 def _draw_internal_panel(
@@ -1704,27 +1762,9 @@ def _draw_internal_panel(
         )
     else:
         inset.set_xticks([])
-    inset.set_yticks([])
-    for spine in ("top", "right", "left"):
-        inset.spines[spine].set_visible(False)
-    inset.spines["bottom"].set_linewidth(0.5)
-
-    extra: list = []
-    if label != "none":
-        annot_fs = (fontsize - 2) if isinstance(fontsize, int) else None
-        annot = inset.text(
-            1.0,
-            1.0,
-            f"n={node['n_samples']}",
-            transform=inset.transAxes,
-            ha="right",
-            va="top",
-            fontsize=annot_fs,
-            color="#444444",
-        )
-        extra.append(annot)
-
-    return [inset, *extra]
+    _style_inset_spines(inset)
+    annot = _annotate_node_samples(inset, node["n_samples"], fontsize, label)
+    return [inset, annot] if annot is not None else [inset]
 
 
 def _pair_axis_label(
@@ -1768,15 +1808,7 @@ def _pair_axis_cells(
                 )
             )
         return categorical_cells
-    thresholds = sorted(
-        {
-            float(split["threshold"])
-            for split in node["pair_inner_tree"]
-            if not split["is_leaf"]
-            and int(split["axis"]) == axis_index
-            and split["kind"] == "continuous"
-        }
-    )
+    thresholds = _pair_axis_thresholds(node, axis_index)
     finite = values[np.isfinite(values)] if values is not None else np.array([])
     if finite.size:
         lo, hi = float(finite.min()), float(finite.max())
@@ -1917,11 +1949,12 @@ def _draw_internal_panel_pair(
     )
     x_cells = _pair_axis_cells(node, 0, x_axis, x_values, include_missing=x_has_missing)
     y_cells = _pair_axis_cells(node, 1, y_axis, y_values, include_missing=y_has_missing)
+    inner = {int(n["id"]): n for n in node["pair_inner_tree"]}
     partitions = np.empty((len(x_cells), len(y_cells)), dtype=np.intp)
     for xi, (x0, x1, xv) in enumerate(x_cells):
         for yi, (y0, y1, yv) in enumerate(y_cells):
             part = _route_pair_partition(
-                node, _pair_cell_row(node, x_axis, xv, y_axis, yv)
+                node, _pair_cell_row(node, x_axis, xv, y_axis, yv), inner=inner
             )
             partitions[xi, yi] = part
             inset.add_patch(
@@ -2072,17 +2105,7 @@ def _draw_internal_panel_pair(
             y_labels,
             fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
         )
-    if label != "none":
-        inset.text(
-            1.0,
-            1.0,
-            f"n={node['n_samples']}",
-            transform=inset.transAxes,
-            ha="right",
-            va="top",
-            fontsize=(fontsize - 2) if isinstance(fontsize, int) else None,
-            color="#444444",
-        )
+    _annotate_node_samples(inset, node["n_samples"], fontsize, label)
     return [inset, *histogram_axes]
 
 
@@ -2161,10 +2184,14 @@ def plot_tree(
     list
         Matplotlib artists created by the tree exporter.
     """
-    _check_fitted_sgt(estimator, "plot_tree")
-
-    tree = estimator.tree_export()
-
+    tree, feat_names, _, resolved_class_names_list = _prepare_export(
+        estimator,
+        feature_names,
+        class_names,
+        "plot_tree",
+        default_class_indices=True,
+        validate_feature_names=False,
+    )
     X_arr = _validate_X(estimator, X)
     reach: dict[int, Any] = _route_samples(tree, X_arr) if X_arr is not None else {}
 
@@ -2186,22 +2213,9 @@ def plot_tree(
     palette = _build_palette(cmap, tree["num_partitions"])
 
     is_classifier = isinstance(estimator, SGTClassifier)
-    # One list of class labels per output.
-    resolved_class_names: list[list[str]] | None
-    if not is_classifier:
-        resolved_class_names = None
-    elif class_names in (None, False):
-        resolved_class_names = [[str(c) for c in range(k)] for k in tree["num_classes"]]
-    else:
-        names: Any = (
-            estimator.classes_  # type: ignore[union-attr]
-            if class_names is True
-            else class_names
-        )
-        names_per_output = [names] if tree["num_outputs"] == 1 else names
-        resolved_class_names = [[str(c) for c in n] for n in names_per_output]
-
-    feat_names = _resolve_feature_names(estimator, feature_names)
+    resolved_class_names: list[list[str]] | None = (
+        resolved_class_names_list if is_classifier else None
+    )
 
     nodes_by_id = {n["id"]: n for n in tree["nodes"]}
     drawn_ids = set(layout)

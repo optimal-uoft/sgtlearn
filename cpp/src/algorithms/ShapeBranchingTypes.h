@@ -12,10 +12,6 @@
  * Payload from one inner branch attempt at a node: chosen feature, inner
  * thresholds, bin-to-partition map after coordinate descent, and training
  * routing metadata.
- *
- * @tparam LeafStat  Per-sample or per-bin scalar type stored in ``leafStats``
- *                   rows (e.g. ``size_t`` for class counts, ``float`` for
- *                   regression ``[sum y, sum y^2]`` aggregates).
  */
 template <typename LeafStat> struct ShapeBranchingResult {
   size_t featureIndex = 0;
@@ -25,15 +21,9 @@ template <typename LeafStat> struct ShapeBranchingResult {
   /**
    * For each column of the subsampled X matrix (same order as the node's
    * sampleIndices): inner discretizer bin index. Matches
-   * UnivariateDiscretizer::getInSampleDiscretizations.
+   * InnerDiscretizer::inSampleDiscretizations.
    */
   std::vector<size_t> sampleBins;
-  /**
-   * Per inner discretizer bin: leaf-side statistics (same row count as
-   * ``binToPartition``). Classification uses class counts; regression squared
-   * error uses ``[sum y, sum y^2]`` per bin.
-   */
-  std::vector<std::vector<LeafStat>> leafStats;
   /** Per inner bin: unweighted sample count ``N`` (for ``min_samples_leaf`` checks). */
   std::vector<size_t> leafNumSamples;
   /** Fan-out chosen for this split (``2`` .. ``numPartitions`` cap). */

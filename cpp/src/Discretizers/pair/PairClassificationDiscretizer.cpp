@@ -130,12 +130,10 @@ PairSplit PairClassificationDiscretizer::bestSplit(
 
       const float previous = X(rawFeature, order[i - 1]);
       const float current = X(rawFeature, order[i]);
-      if (current <= previous + 1e-7F)
+      if (!missing_values::is_distinct_split_value(previous, current))
         continue;
-      double threshold = static_cast<double>(previous) / 2.0 +
-                         static_cast<double>(current) / 2.0;
-      if (!std::isfinite(threshold) || threshold == current)
-        threshold = previous;
+      const double threshold =
+          missing_values::midpoint_threshold(previous, current);
       consider(
           rawFeature, threshold,
           std::vector<size_t>(order.begin(), order.begin() + i),

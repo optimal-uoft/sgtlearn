@@ -27,12 +27,9 @@ public:
         const float previous = X(feature, sorted.order(i - 1));
         const float current = X(feature, sample);
         // Match the inner splitter's adjacent-value tolerance and midpoint.
-        if (current > previous + static_cast<float>(1e-7)) {
-          double threshold = static_cast<double>(previous) / 2.0 +
-                             static_cast<double>(current) / 2.0;
-          if (threshold == static_cast<double>(current) || !std::isfinite(threshold))
-            threshold = previous;
-          thresholds_.push_back(threshold);
+        if (missing_values::is_distinct_split_value(previous, current)) {
+          thresholds_.push_back(
+              missing_values::midpoint_threshold(previous, current));
           inSampleDiscretizations_.emplace_back();
         }
       }
