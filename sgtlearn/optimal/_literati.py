@@ -175,6 +175,11 @@ class _BaseLiterati(BaseEstimator):
         check_is_fitted(self)
         return self._engine_.export_tree()
 
+    def tree_export(self) -> dict:
+        """Return a tree dictionary compatible with SGT export and plotting."""
+        check_is_fitted(self)
+        return self._engine_.tree_export()
+
 
 class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
     """Fit an anytime shape-generalized tree using misclassification rate.
