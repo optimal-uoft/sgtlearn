@@ -29,7 +29,6 @@ def test_classifier_continuous_categorical_pair_routes_joint_interaction() -> No
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, feature_dict={0: [0], 1: [1, 2]})
 
@@ -64,12 +63,11 @@ def test_continuous_pair_routes_each_joint_missing_state(estimator: type) -> Non
     y = np.repeat(np.arange(len(states)), counts)
 
     model = estimator(
-        **algorithm_params(num_partitions=9,
+        **algorithm_params(branching_factor=9,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=5,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -114,12 +112,11 @@ def test_categorical_pairs_route_no_active_as_axis_specific_missing(
     y = np.repeat(np.arange(len(states)), counts)
 
     model = estimator(
-        **algorithm_params(num_partitions=9,
+        **algorithm_params(branching_factor=9,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=5,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, feature_dict=feature_dict)
 
@@ -145,13 +142,12 @@ def test_missing_only_pair_bin_is_not_rejected_by_inner_min_leaf(
     y = np.concatenate([np.repeat([0, 1, 1, 0], [40, 30, 30, 28]), [2]])
 
     model = estimator(
-        **algorithm_params(num_partitions=3,
+        **algorithm_params(branching_factor=3,
         max_depth=1,
         inner_min_samples_leaf=10,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -170,7 +166,6 @@ def test_pair_predict_time_missing_uses_majority_inner_route(estimator: type) ->
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 

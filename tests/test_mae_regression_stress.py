@@ -31,7 +31,6 @@ def _run_mae_train_predict(
         inner_min_impurity_decrease=0.0,
         inner_max_depth=inner_max_depth,
         inner_max_leaf_nodes=inner_max_leaf_nodes,
-        tao_n_runs=0,
         random_state=0,
     )
     with warnings.catch_warnings():

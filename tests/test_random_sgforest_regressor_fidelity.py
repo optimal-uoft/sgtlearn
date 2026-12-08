@@ -19,7 +19,6 @@ from sklearn.tree import DecisionTreeRegressor
 from sklearn.utils import check_random_state
 
 from sgtlearn import RandomSGForestRegressor, SGTRegressor
-from tests.constants import TEST_TAO_N_RUNS
 from tests.discretizer_grid import n_outputs_params
 
 
@@ -45,7 +44,7 @@ def _first_tree_random_state(forest_random_state: int) -> int:
 def _forest_tree_defaults() -> dict:
     """Every kwarg RandomSGForest passes to base trees via ``_tree_kwargs``."""
     return dict(
-        num_partitions=2,
+        branching_factor=2,
         max_depth=None,
         max_leaf_nodes=None,
         min_samples_leaf=1,
@@ -57,7 +56,6 @@ def _forest_tree_defaults() -> dict:
         coordinate_descent_max_iters=20,
         coordinate_descent_patience=5,
         max_features="sqrt",
-        tao_n_runs=TEST_TAO_N_RUNS,
     )
 
 

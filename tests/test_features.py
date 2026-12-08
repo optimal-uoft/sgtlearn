@@ -81,7 +81,7 @@ def test_configure_feature_dict_rejects_keys_with_same_string_form() -> None:
 
 def test_fit_keeps_int_key_group_clashing_with_unlisted_column() -> None:
     X, y = make_classification(n_samples=60, n_features=6, random_state=0)
-    clf = SGTClassifier(tao_n_runs=0).fit(X, y, feature_dict={0: [2, 3]})
+    clf = SGTClassifier().fit(X, y, feature_dict={0: [2, 3]})
     assert [2, 3] in [f["indices"] for f in clf.processed_features_.features]
 
 
@@ -159,7 +159,6 @@ def test_sgt_classifier_categorical_feature_group_routes_onehot() -> None:
         inner_max_depth=2,
         inner_max_leaf_nodes=8,
         random_state=0,
-        tao_n_runs=0,
         max_features=None,
     )
     clf.fit(X, y, feature_dict={0: list(range(n_cat))})
@@ -187,7 +186,6 @@ def test_plot_tree_categorical_node_labels_merged_categories() -> None:
         inner_max_depth=2,
         inner_max_leaf_nodes=3,
         random_state=0,
-        tao_n_runs=0,
         max_features=None,
     )
     clf.fit(X, y, feature_dict={"species": list(columns)})
@@ -219,7 +217,7 @@ def test_processed_features_reused_without_reconfiguring(
         n_samples=120, n_features=4, n_informative=2, random_state=0
     )
     pf = configure_feature_dict(X.shape[1])
-    clf = SGTClassifier(random_state=0, tao_n_runs=0)
+    clf = SGTClassifier(random_state=0)
     clf.fit(X, y, processed_features=pf)
     assert calls == []
     assert clf.processed_features_ is pf
@@ -240,7 +238,7 @@ def test_ensemble_resolves_features_once(monkeypatch: pytest.MonkeyPatch) -> Non
         n_samples=100, n_features=5, n_informative=3, random_state=0
     )
     forest = RandomSGForestClassifier(
-        n_estimators=3, random_state=0, tao_n_runs=0, n_jobs=1
+        n_estimators=3, random_state=0, n_jobs=1
     )
     forest.fit(X, y, feature_dict={i: [i] for i in range(5)})
     assert calls == [5]
@@ -272,7 +270,6 @@ def test_ensemble_dataframe_string_valued_feature_dict_routes_onehot() -> None:
         inner_max_depth=2,
         inner_max_leaf_nodes=8,
         random_state=0,
-        tao_n_runs=0,
         n_jobs=1,
         max_features=None,
     )

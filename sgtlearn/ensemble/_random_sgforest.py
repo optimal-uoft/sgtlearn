@@ -83,7 +83,7 @@ def _parallel_fit_tree(
 
 _TREE_PARAM_NAMES = (
     "criterion",
-    "num_partitions",
+    "branching_factor",
     "max_depth",
     "max_leaf_nodes",
     "min_samples_leaf",
@@ -99,9 +99,6 @@ _TREE_PARAM_NAMES = (
     "pairwise_candidates",
     "pairwise_penalty",
     "branching_penalty",
-    "tao_n_runs",
-    "tao_lambda",
-    "tao_pair_scale",
 )
 
 
@@ -118,7 +115,7 @@ class RandomSGForest(BaseEstimator, ABC):
         n_estimators: int = 100,
         *,
         criterion: str,
-        num_partitions: int = 2,
+        branching_factor: int = 2,
         max_depth: int | None = 4,
         max_leaf_nodes: int | None = None,
         min_samples_leaf: int = 4,
@@ -137,15 +134,12 @@ class RandomSGForest(BaseEstimator, ABC):
         pairwise_candidates: float = 0,
         pairwise_penalty: float = 0.0,
         branching_penalty: float = 0.0,
-        tao_n_runs: int = 0,
-        tao_lambda: float = 0.0001,
-        tao_pair_scale: float = 2.0,
         n_jobs: int | None = None,
         verbose: int = 0,
     ) -> None:
         self.n_estimators = n_estimators
         self.criterion = criterion
-        self.num_partitions = num_partitions
+        self.branching_factor = branching_factor
         self.max_depth = max_depth
         self.max_leaf_nodes = max_leaf_nodes
         self.min_samples_leaf = min_samples_leaf
@@ -164,9 +158,6 @@ class RandomSGForest(BaseEstimator, ABC):
         self.pairwise_candidates = pairwise_candidates
         self.pairwise_penalty = pairwise_penalty
         self.branching_penalty = branching_penalty
-        self.tao_n_runs = tao_n_runs
-        self.tao_lambda = tao_lambda
-        self.tao_pair_scale = tao_pair_scale
         self.n_jobs = n_jobs
         self.verbose = verbose
 
@@ -308,8 +299,8 @@ class RandomSGForest(BaseEstimator, ABC):
         """Mean per-logical-feature importances across fitted base trees.
 
         Aligned with :attr:`processed_features_` (same order as each tree's
-        ``feature_importances_``). Available only after :meth:`fit` with
-        ``tao_n_runs=0`` and no later TAO refinement; otherwise raises
+        ``feature_importances_``). Available after :meth:`fit` unless refined
+        with :func:`~sgtlearn.tao.TAO_refine`; otherwise raises
         ``AttributeError``.
         """
         return self._tree_feature_importances_matrix().mean(axis=0)
@@ -319,8 +310,8 @@ class RandomSGForest(BaseEstimator, ABC):
         """Per-logical-feature standard deviation of importances across trees.
 
         Population std (``ddof=0``) over base estimators; aligned with
-        :attr:`mean_feature_importances_`. Available only after :meth:`fit`
-        with ``tao_n_runs=0`` and no later TAO refinement.
+        :attr:`mean_feature_importances_`. Available after :meth:`fit` unless
+        refined with :func:`~sgtlearn.tao.TAO_refine`.
         """
         return self._tree_feature_importances_matrix().std(axis=0)
 

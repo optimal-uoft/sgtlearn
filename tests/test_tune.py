@@ -51,19 +51,17 @@ def test_regular_import_does_not_require_or_load_optuna():
 
 @pytest.mark.parametrize("randomized", [False, True])
 @pytest.mark.parametrize("regression", [False, True])
-@pytest.mark.parametrize("use_tao", [False, True])
 @pytest.mark.parametrize("use_bivariate", [False, True])
-def test_sklearn_search_fits_and_refits(randomized, regression, use_tao, use_bivariate):
-    space = suggested_params(use_tao=use_tao, use_bivariate=use_bivariate)
+def test_sklearn_search_fits_and_refits(randomized, regression, use_bivariate):
+    space = suggested_params(use_bivariate=use_bivariate)
     binary, ternary = space
-    assert binary["num_partitions"] == [2]
+    assert binary["branching_factor"] == [2]
     assert "branching_penalty" not in binary
-    assert ternary["num_partitions"] == [3]
+    assert ternary["branching_factor"] == [3]
     assert len(ternary["branching_penalty"]) > 1
     for grid in space:
-        assert ("tao_pair_scale" in grid) == (use_tao and use_bivariate)
-        if use_tao and use_bivariate:
-            assert all(1.5 <= value <= 2.0 for value in grid["tao_pair_scale"])
+        assert "num_partitions" not in grid
+        assert not any(key.startswith("tao_") for key in grid)
     X = np.arange(240.0).reshape(120, 2)
     y = np.sin(X[:, 0]) if regression else (X[:, 0] > 120).astype(int)
     model = SGTRegressor() if regression else SGTClassifier()
@@ -79,44 +77,36 @@ def test_sklearn_search_fits_and_refits(randomized, regression, use_tao, use_biv
         search = GridSearchCV(model, small_grids, cv=2, error_score="raise")
     search.fit(X, y)
     assert np.isfinite(search.predict(X)).all()
-    assert (search.best_estimator_.tao_n_runs > 0) == use_tao
     assert (search.best_estimator_.pairwise_candidates > 0) == use_bivariate
 
 
-@pytest.mark.parametrize("use_tao", [False, True])
 @pytest.mark.parametrize("use_bivariate", [False, True])
 def test_suggestions_reconstruct_from_stored_trial_params(
-    optuna, use_tao, use_bivariate
+    optuna, use_bivariate
 ):
     study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=42))
     trial = study.ask()
-    flags = {"use_tao": use_tao, "use_bivariate": use_bivariate}
+    flags = {"use_bivariate": use_bivariate}
     params = suggest_params(trial, **flags)
     assert params == suggest_params(optuna.trial.FixedTrial(trial.params), **flags)
-    assert set(params) == set(trial.params) | ({"tao_n_runs"} if use_tao else set())
+    assert set(params) == set(trial.params)
+    assert params["branching_factor"] in (2, 3)
+    assert "num_partitions" not in params
+    assert not any(key.startswith("tao_") for key in params)
     assert ("pairwise_candidates" in trial.params) == use_bivariate
     assert ("pairwise_penalty" in trial.params) == use_bivariate
-    assert ("tao_lambda" in trial.params) == use_tao
-    if use_tao:
-        assert 1e-4 <= params["tao_lambda"] <= 1e-2
-        assert trial.distributions["tao_lambda"].log
-    assert ("tao_pair_scale" in trial.params) == (use_tao and use_bivariate)
-    if use_tao and use_bivariate:
-        assert 1.5 <= params["tao_pair_scale"] <= 2.0
-        assert not trial.distributions["tao_pair_scale"].log
     assert 4 <= params["max_depth"] <= 10
     assert "max_features" not in params
     assert "criterion" not in params
 
 
 @pytest.mark.parametrize("regression", [False, True])
-@pytest.mark.parametrize("use_tao", [False, True])
 @pytest.mark.parametrize("use_bivariate", [False, True])
 def test_parameter_dict_fits_single_tree_and_forest(
-    optuna, regression, use_tao, use_bivariate
+    optuna, regression, use_bivariate
 ):
     study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=5))
-    flags = {"use_tao": use_tao, "use_bivariate": use_bivariate}
+    flags = {"use_bivariate": use_bivariate}
     params = suggest_params(study.ask(), **flags)
     X = np.arange(240.0).reshape(120, 2)
     y = np.sin(X[:, 0]) if regression else (X[:, 0] > 120).astype(int)
@@ -127,14 +117,16 @@ def test_parameter_dict_fits_single_tree_and_forest(
     assert tree.predict(X).shape == forest.predict(X).shape == y.shape
     assert np.isfinite(tree.predict(X)).all()
     assert np.isfinite(forest.predict(X)).all()
-    if use_tao:
-        with pytest.raises(AttributeError):
-            _ = tree.feature_importances_
-        with pytest.raises(AttributeError):
-            _ = forest.mean_feature_importances_
-    else:
-        assert tree.feature_importances_.shape == (X.shape[1],)
-        assert forest.mean_feature_importances_.shape == (X.shape[1],)
+    assert tree.feature_importances_.shape == (X.shape[1],)
+    assert forest.mean_feature_importances_.shape == (X.shape[1],)
+
+
+def test_tune_rejects_removed_use_tao_flag(optuna):
+    with pytest.raises(TypeError):
+        suggested_params(use_tao=True)
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=42))
+    with pytest.raises(TypeError):
+        suggest_params(study.ask(), use_tao=True)
 
 
 def test_invalid_fixed_parameter_is_rejected_instead_of_silently_clipped(optuna):
@@ -147,7 +139,7 @@ def test_invalid_fixed_parameter_is_rejected_instead_of_silently_clipped(optuna)
 
 def test_inactive_costs_are_not_suggested_for_binary_univariate_tree(optuna):
     study = optuna.create_study()
-    study.enqueue_trial({"num_partitions": 2, "pairwise_candidates": 0.0})
+    study.enqueue_trial({"branching_factor": 2, "pairwise_candidates": 0.0})
     trial = study.ask()
     params = suggest_params(trial)
     assert "branching_penalty" not in params

@@ -41,13 +41,23 @@ def test_target_unit_changes_preserve_inverse_transformed_tree_predictions(
         "max_depth": 2,
         "inner_max_leaf_nodes": 3,
         "random_state": 19,
-        "tao_n_runs": tao_n_runs,
-        "tao_lambda": 0.05,
     }
     original = SGTRegressor(**parameters).fit(X, y, sample_weight=weights)
     converted = SGTRegressor(**parameters).fit(
         X, y * scale + offset, sample_weight=weights
     )
+    if tao_n_runs:
+        sgtlearn.tao.TAO_refine(
+            original, X, y, sample_weight=weights, n_runs=tao_n_runs, lambda_=0.05
+        )
+        sgtlearn.tao.TAO_refine(
+            converted,
+            X,
+            y * scale + offset,
+            sample_weight=weights,
+            n_runs=tao_n_runs,
+            lambda_=0.05,
+        )
 
     np.testing.assert_allclose(
         (converted.predict(query) - offset) / scale,
@@ -69,7 +79,6 @@ def test_later_tree_refinement_accepts_original_target_units(
     parameters = {
         "max_depth": 2,
         "inner_max_leaf_nodes": 3,
-        "tao_n_runs": 0,
         "random_state": 19,
     }
     original = SGTRegressor(**parameters).fit(X, y)
@@ -102,14 +111,17 @@ def test_target_unit_changes_preserve_inverse_transformed_forest_predictions(
         "inner_max_leaf_nodes": 3,
         "random_state": 19,
         "bootstrap": True,
-        "tao_n_runs": tao_n_runs,
-        "tao_lambda": 0.05,
         "n_jobs": n_jobs,
     }
     original = RandomSGForestRegressor(**parameters).fit(X, y)
     converted = RandomSGForestRegressor(**parameters).fit(
         X, y * scale + offset
     )
+    if tao_n_runs:
+        sgtlearn.tao.TAO_refine(original, X, y, n_runs=tao_n_runs, lambda_=0.05)
+        sgtlearn.tao.TAO_refine(
+            converted, X, y * scale + offset, n_runs=tao_n_runs, lambda_=0.05
+        )
 
     np.testing.assert_allclose(
         (converted.predict(query) - offset) / scale,
@@ -132,7 +144,6 @@ def test_later_forest_refinement_accepts_original_target_units(
         "inner_max_leaf_nodes": 3,
         "random_state": 19,
         "bootstrap": False,
-        "tao_n_runs": 0,
         "n_jobs": n_jobs,
     }
     original = RandomSGForestRegressor(**parameters).fit(X, y)
@@ -166,9 +177,9 @@ def test_forest_constant_targets_keep_original_units_and_output_shape(
         n_estimators=3,
         max_depth=2,
         random_state=19,
-        tao_n_runs=1,
         n_jobs=n_jobs,
     ).fit(X, target)
+    sgtlearn.tao.TAO_refine(model, X, target, n_runs=1)
 
     prediction = model.predict(query)
     expected_shape = (len(query), 2) if multiple_outputs else (len(query),)
@@ -194,7 +205,6 @@ def test_one_leaf_predicts_and_exports_original_target_units(
     model = SGTRegressor(
         criterion="squared_error",
         min_samples_leaf=len(X),
-        tao_n_runs=0,
         random_state=42,
     ).fit(X, y, sample_weight=weights)
 
@@ -229,8 +239,10 @@ def test_tree_constant_target_column_keeps_original_constant(
         else np.full(len(X), 137.5)
     )
     model = SGTRegressor(
-        max_depth=2, tao_n_runs=tao_n_runs, random_state=42
+        max_depth=2, random_state=42
     ).fit(X, target)
+    if tao_n_runs:
+        sgtlearn.tao.TAO_refine(model, X, target, n_runs=tao_n_runs)
 
     prediction = model.predict(X)
     constant_prediction = prediction[:, 1] if multiple_outputs else prediction
@@ -243,7 +255,6 @@ def test_refit_replaces_target_scaling_statistics(regression_data):
     model = SGTRegressor(
         criterion="squared_error",
         min_samples_leaf=len(X),
-        tao_n_runs=0,
         random_state=42,
     ).fit(X, y0)
     new_y = 200.0 + 7.0 * y0
@@ -260,7 +271,7 @@ def test_refit_replaces_target_scaling_statistics(regression_data):
 
 def test_prediction_batches_do_not_mutate_fitted_scale(regression_data):
     X, y, _ = regression_data
-    model = SGTRegressor(max_depth=2, tao_n_runs=0, random_state=42).fit(
+    model = SGTRegressor(max_depth=2, random_state=42).fit(
         X, y[:, 0]
     )
     expected = model.predict(X).copy()

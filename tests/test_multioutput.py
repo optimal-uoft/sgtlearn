@@ -89,7 +89,7 @@ def test_regressor_min_impurity_decrease_uses_output_mean(
     y = np.array([0.0, 0.0, 1.0, 1.0])  # standardized gain: 4 * 1 - 0 = 4
     target = np.column_stack([y] * n_outputs) if n_outputs > 1 else y
     model = SGTRegressor(
-        **algorithm_params(max_leaf_nodes=2, min_impurity_decrease=penalty, tao_n_runs=0, random_state=0
+        **algorithm_params(max_leaf_nodes=2, min_impurity_decrease=penalty, random_state=0
     )).fit(X, target)
     n_leaves = sum(node["is_leaf"] for node in model.tree_export()["nodes"])
     assert n_leaves == (2 if splits else 1)

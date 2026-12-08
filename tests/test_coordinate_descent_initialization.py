@@ -60,9 +60,8 @@ def test_selected_split_is_no_worse_than_feasible_binary_root(criterion, outputs
     for k in (2, 3, 5):
         model = SGTClassifier(
             **algorithm_params(criterion=criterion,
-            num_partitions=k,
+            branching_factor=k,
             max_depth=1,
-            tao_n_runs=0,
             random_state=42,
         )).fit(X, y, sample_weight=weights)
         assert not model.tree_export()["nodes"][0]["is_leaf"]
@@ -81,8 +80,7 @@ def test_infeasible_root_uses_feasible_binary_fallback(categorical, criterion):
         min_samples_leaf=5,
         max_depth=1,
         inner_max_depth=1 if categorical else 3,
-        num_partitions=4,
-        tao_n_runs=0,
+        branching_factor=4,
         random_state=0,
     )).fit(X, y, **kwargs)
     tree = model.tree_export()
@@ -108,7 +106,7 @@ def test_failed_feature_does_not_make_node_leaf_and_cannot_enter_pairs(failed_va
     X = np.column_stack([np.full(12, failed_value), np.repeat([0, 1], 6)])
     y = np.repeat([0, 1], 6)
     model = SGTClassifier(
-        **algorithm_params(pairwise_candidates=10, min_samples_leaf=3, max_depth=1, tao_n_runs=0
+        **algorithm_params(pairwise_candidates=10, min_samples_leaf=3, max_depth=1
     )).fit(X, y)
     root = model.tree_export()["nodes"][0]
     assert not root["is_leaf"]
@@ -116,7 +114,7 @@ def test_failed_feature_does_not_make_node_leaf_and_cannot_enter_pairs(failed_va
     assert root["feature"] == 1
     np.testing.assert_array_equal(model.predict(X), y)
     assert (
-        SGTClassifier(**algorithm_params(min_samples_leaf=7, tao_n_runs=0))
+        SGTClassifier(**algorithm_params(min_samples_leaf=7))
         .fit(X, y)
         .tree_export()["nodes"][0]["is_leaf"]
     )
@@ -138,7 +136,7 @@ def test_categorical_training_missing_rows_keep_scored_routing(
     weights[-1] = 0
     estimator = SGTClassifier if criterion in ("gini", "entropy") else SGTRegressor
     model = estimator(
-        **algorithm_params(criterion=criterion, max_depth=1, tao_n_runs=0, random_state=0
+        **algorithm_params(criterion=criterion, max_depth=1, random_state=0
     )).fit(X, y, sample_weight=weights, feature_dict={"cat": [0, 1]})
     np.testing.assert_allclose(model.predict(X), y, atol=1e-6)
     tree = model.tree_export()
@@ -174,8 +172,7 @@ def test_regression_retains_feasible_binary_fallback(
         min_samples_leaf=5,
         max_depth=1,
         inner_max_depth=1 if categorical else 3,
-        num_partitions=4,
-        tao_n_runs=0,
+        branching_factor=4,
         random_state=0,
     )).fit(X, y, **kwargs)
     tree = model.tree_export()
@@ -214,9 +211,8 @@ def test_regression_preserves_binary_root_loss(criterion, outputs, mae_cd, monke
     for k in (2, 3, 5):
         model = SGTRegressor(
             **algorithm_params(criterion=criterion,
-            num_partitions=k,
+            branching_factor=k,
             max_depth=1,
-            tao_n_runs=0,
             random_state=42,
         )).fit(X, y, sample_weight=weights)
         assert loss(model.predict(X)) <= loss(stump.predict(X)) + 1e-7
@@ -243,8 +239,7 @@ def test_regression_missing_root_respects_sample_counts(
             **algorithm_params(criterion=criterion,
             min_samples_leaf=5,
             max_depth=1,
-            num_partitions=3,
-            tao_n_runs=0,
+            branching_factor=3,
         )).fit(X, y, sample_weight=weights * scale, **kwargs)
         tree = model.tree_export()
         root = tree["nodes"][0]
@@ -270,7 +265,7 @@ def test_categorical_fallback_counts_missing_before_rejecting_category(criterion
     estimator = SGTClassifier if criterion in ("gini", "entropy") else SGTRegressor
     model = estimator(
         **algorithm_params(criterion=criterion, min_samples_leaf=4, max_depth=1,
-        inner_max_depth=1, num_partitions=4, tao_n_runs=0, random_state=0,
+        inner_max_depth=1, branching_factor=4, random_state=0,
     )).fit(X, y, feature_dict={"category": [0, 1, 2]})
     np.testing.assert_allclose(model.predict(X), y)
     tree = model.tree_export()
@@ -291,11 +286,10 @@ def test_weighted_missing_multioutput_forest_predictions_are_normalized():
     weights[::9] = 0
     model = RandomSGForestClassifier(
         **algorithm_params(n_estimators=3,
-        num_partitions=4,
+        branching_factor=4,
         min_samples_leaf=3,
         max_depth=2,
         random_state=0,
-        tao_n_runs=0,
         class_weight=[{0: 0.2, 1: 0.4, 2: 0.8}] * 2,
     )).fit(X, y, sample_weight=weights)
     for probabilities in model.predict_proba(X):

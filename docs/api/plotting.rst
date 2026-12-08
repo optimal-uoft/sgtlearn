@@ -57,7 +57,7 @@ render it, install the ``graphviz`` Python package and the Graphviz binaries:
    from sgtlearn import SGTClassifier, export_graphviz
 
    iris = load_iris()
-   model = SGTClassifier(num_partitions=3, max_depth=2, random_state=0)
+   model = SGTClassifier(branching_factor=3, max_depth=2, random_state=0)
    model.fit(iris.data, iris.target)
    dot = export_graphviz(
        model,

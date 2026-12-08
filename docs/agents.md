@@ -5,7 +5,7 @@ node can learn a nonlinear, axis-aligned shape function over one feature or an
 opt-in pair of features. Plot these functions to interpret which inputs route
 to each child.
 
-The recipe below runs on **sgtlearn 0.4.0** and also works on 0.3.2.
+The recipe below runs on **sgtlearn 1.0.0**.
 It sets model options explicitly because defaults vary across versions.
 Install with `python -m pip install sgtlearn`. Wheels cover CPython 3.11–3.14
 on Linux, macOS, and Windows (x86-64 and Arm64), with no compiler needed.
@@ -30,7 +30,7 @@ X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.25, stratify=y, random_state=42
 )
 sgt = SGTClassifier(
-    num_partitions=2, pairwise_candidates=0, tao_n_runs=0, random_state=42,
+    branching_factor=2, pairwise_candidates=0, random_state=42,
 )
 depths = [1, 2, 3]
 search = GridSearchCV(sgt, {"max_depth": depths, "inner_max_leaf_nodes": [2, 4]}, cv=3)
@@ -58,11 +58,12 @@ estimators. Fit preprocessing within each CV fold and evaluate the selected
 model on held-out data. For regression use `SGTRegressor` with a regression
 metric.
 
-Starting in v0.4.0, use the recommended search spaces from `sgtlearn.tune`.
+Use the recommended search spaces from `sgtlearn.tune`.
 Pass `suggested_params()` directly to sklearn's `GridSearchCV`
 or `RandomizedSearchCV`. In an Optuna objective, pass
 `suggest_params(trial)` as estimator keyword arguments. Both helpers accept
-`use_tao=True` and `use_bivariate=True` to include those options. The
+`use_bivariate=True` to include bivariate options. To apply TAO refinement,
+call `TAO_refine(model, X_train, y_train, ...)` explicitly after `fit()`. The
 [tuning tutorial](tutorials/hyperparameter-tuning.ipynb) shows both workflows.
 We suggest the Optuna workflow.
 
@@ -70,11 +71,11 @@ We suggest the Optuna workflow.
 
 | Step | Settings |
 | --- | --- |
-| Binary SGT | Start with `num_partitions=2`, `tao_n_runs=0`, and `pairwise_candidates=0`. |
-| Binary SGT with TAO | Try `tao_n_runs=10` for up to ten refinement sweeps. |
-| Ternary SGT (SGT₃) | Try `num_partitions=3`, with and without TAO. Use it when a third branch improves validation performance. |
-| Bivariate SGT (S²GT) | Try `pairwise_candidates=0.5` and `num_partitions=2` with TAO off. Allow more runtime before adding TAO. |
-| Bivariate ternary SGT (S²GT₃) | Combine the pair budget with `num_partitions=3`. Evaluate this last since it searches pairs and allows more branches. |
+| Binary SGT | Start with `branching_factor=2` and `pairwise_candidates=0`. |
+| Binary SGT with TAO | Fit the tree, then call `TAO_refine(model, X_train, y_train, n_runs=10)` for up to ten refinement sweeps. |
+| Ternary SGT (SGT₃) | Try `branching_factor=3`, with and without post-fit `TAO_refine`. Use it when a third branch improves validation performance. |
+| Bivariate SGT (S²GT) | Try `pairwise_candidates=0.5` and `branching_factor=2`. Allow more runtime before adding post-fit `TAO_refine`. |
+| Bivariate ternary SGT (S²GT₃) | Combine the pair budget with `branching_factor=3`. Evaluate this last since it searches pairs and allows more branches. |
 
 Use the same folds and metric at each step. Fit a shallow binary model first
 to measure runtime on your data. More rows, candidate features and pairs,
@@ -102,7 +103,7 @@ representative fit before starting cross-validation on a large or wide dataset.
 | `RandomSGForestClassifier`, `RandomSGForestRegressor` | Fit bootstrap ensembles of SGTs. |
 | `plot_tree` | Plot a fitted tree and its node shape functions. If possible, run a loop to really make sure the tree is legible to users. |
 | `export_text`, `export_graphviz` | Export routing rules or Graphviz DOT. Check for `export_graphviz` on older releases. |
-| `tao.TAO_refine` | Refine a fitted tree or forest in place using the training data. |
+| `TAO_refine` / `tao.TAO_refine` | Refine a fitted tree or forest in place using the training data. |
 | `configure_feature_dict`, `ProcessedFeatures` | Resolve and reuse logical feature groups. |
 | `BaseShapeCART` | Shared estimator base. Instantiate a classifier or regressor. |
 | `make_plus` | Generate a synthetic classification dataset for shape splits. |

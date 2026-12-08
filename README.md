@@ -27,28 +27,30 @@ source instead, see [Developer Setup](#developer-setup).
 For Optuna tuning, install `pip install 'sgtlearn[tune]'` and use
 `from sgtlearn.tune import suggest_params`. Calling `suggest_params(trial)`
 returns keyword arguments for `SGTClassifier` or `SGTRegressor`.
-Pass `use_tao=True` and/or `use_bivariate=True` to `suggest_params` to enable
-those features during tuning. Both flags default to `False`.
+Pass `use_bivariate=True` to `suggest_params` to include bivariate splits
+during tuning (default `False`).
 For sklearn searches, `from sgtlearn.tune import suggested_params` provides
 a list of parameter grids for `GridSearchCV` or `RandomizedSearchCV`, with the
-same optional flags. The binary and ternary grids are separate so only
-ternary trees search `branching_penalty`. Prefer randomized search for the full
-space, or narrow the candidate lists before running an exhaustive grid search.
-Both helpers omit constants and inactive parameters, except the required
-`tao_n_runs=10` override when TAO is enabled.
+same optional `use_bivariate` flag. The binary (`branching_factor=2`) and
+ternary (`branching_factor=3`) grids are separate so only ternary trees search
+`branching_penalty`. Prefer randomized search for the full space, or narrow
+the candidate lists before running an exhaustive grid search. Both helpers omit
+constants and inactive parameters.
 
 ```python
 from sklearn.model_selection import RandomizedSearchCV
-from sgtlearn import SGTClassifier
+from sgtlearn import SGTClassifier, TAO_refine
 from sgtlearn.tune import suggested_params
 
 search = RandomizedSearchCV(
     SGTClassifier(),
-    suggested_params(use_tao=True, use_bivariate=True),
+    suggested_params(use_bivariate=True),
     n_iter=30, cv=3, scoring="balanced_accuracy", random_state=42,
 )
 search.fit(X_train, y_train)
 model = search.best_estimator_
+# Optional post-fit TAO refinement:
+# TAO_refine(model, X_train, y_train, n_runs=10)
 ```
 
 Follow the [tuning tutorial](docs/tutorials/hyperparameter-tuning.ipynb) to train
@@ -56,11 +58,13 @@ a model, tune its parameters, and make predictions for classification or regress
 
 The [12-dataset default-selection report](docs/research/2026-10-26-tuning-defaults.md)
 records the Pareto compromise, held-out results, and useful parameter ranges.
-The common defaults use binary branching, outer depth 4, four inner leaves, and regularization.
-Ordinary fitting runs ShapeCART with TAO disabled. Bivariate splits are also off by default; set
-`pairwise_candidates=0.5` for the study-recommended opt-in starting point.
-Existing parameter-free calls change behavior;
-the report documents the classification/regression tradeoff.
+That study evaluated TAO-refined configurations, so its reported scores apply
+to TAO-refined models rather than unrefined ShapeCART defaults.
+The common defaults use binary branching (`branching_factor=2`), outer depth 4,
+and regularization. Ordinary `fit()` runs ShapeCART only; apply TAO explicitly
+after fitting via `TAO_refine(model, X, y, ...)`. Bivariate splits are off by
+default; set `pairwise_candidates=0.5` for the study-recommended opt-in
+starting point.
 
 ## Quick Start
 
@@ -101,6 +105,25 @@ emits one `UserWarning`, including parallel forest fits. Set the environment
 variable `SGTLEARN_MAE_CD=1` before fitting to enable it and omit the warning.
 The native flag also accepts exactly `true`, `TRUE`, or `yes`; other values keep
 CD disabled. This does not change TAO settings or affect classification/MSE.
+
+## v1.0.0 Migration Notes
+
+- **`num_partitions` renamed to `branching_factor`** ([#94](https://github.com/optimal-uoft/sgtlearn/issues/94)):
+  Pass `branching_factor=` instead of `num_partitions=` to `SGTClassifier`,
+  `SGTRegressor`, `RandomSGForestClassifier`, `RandomSGForestRegressor`, and
+  `sgtlearn.tune` helpers. (`tree_export()["num_partitions"]` is unchanged.)
+- **TAO separated from estimator constructors** ([#93](https://github.com/optimal-uoft/sgtlearn/issues/93)):
+  `tao_n_runs`, `tao_lambda`, and `tao_pair_scale` were removed from tree and
+  forest constructors, and `use_tao` was removed from `suggest_params` /
+  `suggested_params`. `fit()` runs ShapeCART only (preserving impurity-based
+  `feature_importances_`). Call `TAO_refine` explicitly after fitting:
+
+  ```python
+  from sgtlearn import SGTClassifier, TAO_refine
+
+  model = SGTClassifier(max_depth=4, branching_factor=2, random_state=42).fit(X_train, y_train)
+  TAO_refine(model, X_train, y_train, n_runs=10, lambda_=1e-4, tao_pair_scale=2.0)
+  ```
 
 ## Developer Setup
 

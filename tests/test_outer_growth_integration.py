@@ -27,7 +27,6 @@ def test_numeric_fallback_preserves_small_remaining_weights(
         **algorithm_params(criterion=criterion,
         inner_min_impurity_decrease=1000,
         max_leaf_nodes=2,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=weights)
     tree = model.tree_export()
@@ -48,7 +47,6 @@ def test_numeric_fallback_uses_total_gain_epsilon(weight, penalty, split):
     model = SGTRegressor(
         **algorithm_params(max_leaf_nodes=2,
         min_impurity_decrease=penalty,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=np.full(2, weight))
     tree = model.tree_export()
@@ -100,7 +98,6 @@ def test_numeric_fallback_matches_direct_partition_loss(
         min_samples_leaf=minimum,
         inner_min_impurity_decrease=1000,
         max_leaf_nodes=2,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y if multioutput else y[:, 0], sample_weight=weights)
     tree = model.tree_export()
@@ -140,7 +137,6 @@ def test_numeric_fallback_counts_missing_samples_in_threshold_feasibility(
         inner_min_samples_leaf=1,
         inner_min_impurity_decrease=100,
         max_leaf_nodes=2,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=weights)
     tree = model.tree_export()
@@ -179,7 +175,6 @@ def test_numeric_fallback_optimizes_loss_including_missing_samples(
         inner_min_samples_leaf=1,
         inner_min_impurity_decrease=100,
         max_leaf_nodes=2,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
     # Finite-only fitting prefers 1.5. Including the missing target makes 3.5
@@ -213,7 +208,6 @@ def test_numeric_fallback_matches_inner_adjacent_value_tolerance(estimator, gap)
     model = estimator(
         **algorithm_params(inner_min_impurity_decrease=100,
         max_leaf_nodes=2,
-        tao_n_runs=0,
     )).fit(X, [0, 1, 1, 1])
     split_allowed = gap > 1e-7
     threshold = float(X[1, 0]) / 2 if split_allowed else 1 + float(X[1, 0]) / 2
@@ -231,7 +225,6 @@ def test_numeric_fallback_preserves_missing_only_split(estimator):
         **algorithm_params(inner_min_impurity_decrease=100,
         min_samples_leaf=2,
         max_leaf_nodes=2,
-        tao_n_runs=0,
     )).fit(X, [0, 0, 1, 1])
     tree = model.tree_export()
     assert tree["nodes"][0]["thresholds"] == []
@@ -243,13 +236,12 @@ def test_numeric_fallback_preserves_missing_only_split(estimator):
 def test_numeric_fallback_retains_outer_feasible_cart_threshold(size, threshold, loss):
     X = np.arange(size, dtype=np.float32).reshape(-1, 1)
     model = SGTClassifier(
-        **algorithm_params(num_partitions=2,
+        **algorithm_params(branching_factor=2,
         max_leaf_nodes=2,
         min_samples_leaf=size // 2,
         inner_min_samples_leaf=1,
         inner_max_depth=3,
         inner_max_leaf_nodes=8,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, [0] * (size - 1) + [1])
     tree = model.tree_export()
@@ -291,7 +283,6 @@ def test_numeric_regression_fallback_can_split_inside_an_inner_bin(
         inner_min_samples_leaf=1,
         inner_max_depth=1,
         max_leaf_nodes=2,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, [0, 0, 1, 3])
     tree = model.tree_export()
@@ -345,10 +336,9 @@ def test_numeric_fallback_recovers_suboptimal_or_suppressed_inner_root(
         **algorithm_params(criterion=criterion,
         min_samples_leaf=1,
         max_depth=1,
-        num_partitions=4,
+        branching_factor=4,
         max_leaf_nodes=2,
         inner_max_depth=1,
-        tao_n_runs=0,
         random_state=0,
         **inner_settings,
     )).fit(X, y, sample_weight=weights)
@@ -379,13 +369,12 @@ def test_numeric_fallback_pays_growth_cost_and_respects_binary_budget(
 ):
     X = np.arange(4, dtype=np.float32).reshape(-1, 1)
     model = estimator(
-        **algorithm_params(num_partitions=4,
+        **algorithm_params(branching_factor=4,
         max_leaf_nodes=2,
         min_samples_leaf=2,
         inner_min_samples_leaf=1,
         min_impurity_decrease=gain * cost_fraction,
         branching_penalty=100,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, [0, 0, 0, 1])
     leaves = [node for node in model.tree_export()["nodes"] if node["is_leaf"]]
@@ -405,7 +394,6 @@ def test_numeric_fallback_keeps_a_better_rich_shape_candidate(estimator, inner_m
         inner_min_samples_leaf=inner_minimum,
         inner_max_depth=3,
         inner_max_leaf_nodes=8,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0]["thresholds"] == [1.5, 3.5]
@@ -440,7 +428,7 @@ def test_regularized_multioutput_budget_preserves_missing_routing(
     estimator = SGTClassifier if classifier else SGTRegressor
     model = estimator(
         **algorithm_params(criterion=criterion,
-        num_partitions=4,
+        branching_factor=4,
         max_leaf_nodes=5,
         max_depth=3,
         min_samples_leaf=2,
@@ -451,7 +439,6 @@ def test_regularized_multioutput_budget_preserves_missing_routing(
         inner_max_depth=3,
         inner_max_leaf_nodes=9,
         inner_min_impurity_decrease=inner_gain,
-        tao_n_runs=0,
         random_state=17,
     ))
     if criterion == "absolute_error" and mae_cd == "0":

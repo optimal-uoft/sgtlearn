@@ -41,7 +41,7 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         ``"mae"``, coordinate descent is disabled unless
         ``SGTLEARN_MAE_CD=1`` is set; while it is disabled, :meth:`fit` warns
         once.
-    num_partitions : int, default=2
+    branching_factor : int, default=2
         Maximum number of children per outer split (a split may have fewer).
         See :class:`sgtlearn.SGTRegressor`.
     max_depth, max_leaf_nodes, min_samples_leaf, min_impurity_decrease : \
@@ -68,20 +68,6 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         sample-weighted, output-averaged impurity improvement.
     branching_penalty : float, default=0.0
         Constant cost per additional occupied child beyond two.
-    tao_n_runs : int, default=0
-        Maximum number of bottom-up TAO sweeps run on each base tree at the
-        end of its ``fit`` (stopping early once a sweep changes nothing), on
-        that tree's bootstrap sample (or the full training set when
-        ``bootstrap=False``). ``0`` disables TAO; any positive value makes
-        :attr:`mean_feature_importances_` and :attr:`std_feature_importance_`
-        unavailable.
-    tao_lambda : float, default=0.0001
-        Per-sample complexity rate for TAO: at each internal node, a
-        non-constant routing rule must beat the constant dummy rule by more
-        than ``tao_lambda`` times the node's sample count, in weighted reward
-        units. See :func:`~sgtlearn.tao.TAO_refine`.
-    tao_pair_scale : float, default=2.0
-        Multiplier applied to ``tao_lambda`` for pair routers during TAO.
     bootstrap : bool, default=True
         If ``True``, each tree is fit on a bootstrap resample (with
         replacement) of the training set. If ``False``, every tree is fit on
@@ -115,8 +101,8 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
     mean_feature_importances_ : ndarray of shape (n_logical_features,)
         Mean of per-tree :attr:`~sgtlearn.SGTRegressor.feature_importances_`,
         aligned with :attr:`processed_features_`. Accessing it raises
-        ``AttributeError`` if any base tree was TAO-refined. Ordinary fitting
-        leaves TAO disabled and makes this attribute available.
+        ``AttributeError`` if any base tree was refined with
+        :func:`~sgtlearn.tao.TAO_refine`.
     std_feature_importance_ : ndarray of shape (n_logical_features,)
         Population standard deviation of per-tree importances across the
         forest (same alignment and TAO restriction as
@@ -146,7 +132,7 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         n_estimators: int = 100,
         *,
         criterion: str = "squared_error",
-        num_partitions: int = 2,
+        branching_factor: int = 2,
         max_depth: int | None = 4,
         max_leaf_nodes: int | None = None,
         min_samples_leaf: int = 4,
@@ -165,16 +151,13 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         pairwise_candidates: float = 0,
         pairwise_penalty: float = 0.0,
         branching_penalty: float = 0.0,
-        tao_n_runs: int = 0,
-        tao_lambda: float = 0.0001,
-        tao_pair_scale: float = 2.0,
         n_jobs: int | None = None,
         verbose: int = 0,
     ) -> None:
         super().__init__(
             n_estimators=n_estimators,
             criterion=criterion,
-            num_partitions=num_partitions,
+            branching_factor=branching_factor,
             max_depth=max_depth,
             max_leaf_nodes=max_leaf_nodes,
             min_samples_leaf=min_samples_leaf,
@@ -193,9 +176,6 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
             pairwise_candidates=pairwise_candidates,
             pairwise_penalty=pairwise_penalty,
             branching_penalty=branching_penalty,
-            tao_n_runs=tao_n_runs,
-            tao_lambda=tao_lambda,
-            tao_pair_scale=tao_pair_scale,
             n_jobs=n_jobs,
             verbose=verbose,
         )

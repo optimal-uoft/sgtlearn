@@ -26,7 +26,6 @@ def test_classifier_forest_propagates_pairwise_options_and_fits_interaction() ->
         pairwise_candidates=1,
         pairwise_penalty=0.25,
         max_features=None,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -42,7 +41,7 @@ def test_classifier_forest_pairwise_zero_does_not_warn_for_importances() -> None
     X = np.array([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]])
     y = np.array([0, 1, 1, 0])
     forest = RandomSGForestClassifier(
-        **algorithm_params(n_estimators=1, bootstrap=False, max_depth=1, tao_n_runs=0, random_state=0
+        **algorithm_params(n_estimators=1, bootstrap=False, max_depth=1, random_state=0
     )).fit(X, y)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -66,12 +65,11 @@ def test_regressor_forest_emits_one_pair_importance_warning() -> None:
         **algorithm_params(n_estimators=2,
         bootstrap=False,
         max_features=None,
-        num_partitions=3,
+        branching_factor=3,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 

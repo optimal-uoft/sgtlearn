@@ -65,6 +65,10 @@ v0.4.0
 v1.0.0
 ------
 
+- ✅ Separate TAO refinement from ShapeCART estimators (see
+  `issue #93 <https://github.com/optimal-uoft/sgtlearn/issues/93>`_)
+- ✅ Rename ``num_partitions`` to ``branching_factor`` (see
+  `issue #94 <https://github.com/optimal-uoft/sgtlearn/issues/94>`_)
 - ⬜ Cross-feature tree binning (similar to
   `DPDT <https://github.com/KohlerHECTOR/DPDTreeEstimator>`_)
 - ⬜ Boosting

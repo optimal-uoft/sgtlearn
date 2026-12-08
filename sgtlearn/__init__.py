@@ -16,6 +16,7 @@ from sgtlearn.base import (
 )
 from sgtlearn.datasets import make_plus
 from sgtlearn.ensemble import RandomSGForestClassifier, RandomSGForestRegressor
+from sgtlearn.tao import TAO_refine
 
 __all__ = [
     "BaseShapeCART",
@@ -24,6 +25,7 @@ __all__ = [
     "RandomSGForestRegressor",
     "SGTClassifier",
     "SGTRegressor",
+    "TAO_refine",
     "configure_feature_dict",
     "export_graphviz",
     "export_text",

@@ -12,9 +12,9 @@ import pytest
 from sklearn.datasets import load_iris, make_regression
 from sklearn.exceptions import NotFittedError
 
-from sgtlearn import SGTClassifier, SGTRegressor, tao
+from sgtlearn import SGTClassifier, SGTRegressor, TAO_refine, tao
 from sgtlearn.ensemble import RandomSGForestClassifier, RandomSGForestRegressor
-from tests.constants import TEST_TAO_N_RUNS, algorithm_params
+from tests.constants import algorithm_params
 
 
 def _fit_classifier(
@@ -34,7 +34,6 @@ def _fit_classifier(
         inner_max_leaf_nodes=16,
         random_state=42,
         class_weight=class_weight,
-        tao_n_runs=TEST_TAO_N_RUNS,
     )
     params.update(tree_kwargs)
     est = SGTClassifier(**algorithm_params(**params))
@@ -57,7 +56,6 @@ def _fit_regressor(
         inner_max_depth=4,
         inner_max_leaf_nodes=16,
         random_state=42,
-        tao_n_runs=TEST_TAO_N_RUNS,
     )
     params.update(tree_kwargs)
     est = SGTRegressor(**algorithm_params(**params))
@@ -81,20 +79,45 @@ def _regression_data() -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(X, dtype=np.float64), y
 
 
-def test_feature_importances_are_unavailable_after_tao_and_reset_on_refit() -> None:
-    X, y = load_iris(return_X_y=True)
-    clf = SGTClassifier(**algorithm_params(tao_n_runs=0, random_state=0)).fit(X, y)
+@pytest.mark.parametrize(
+    ("estimator_cls", "is_forest", "is_regressor"),
+    [
+        (SGTClassifier, False, False),
+        (SGTRegressor, False, True),
+        (RandomSGForestClassifier, True, False),
+        (RandomSGForestRegressor, True, True),
+    ],
+)
+def test_feature_importances_are_unavailable_after_tao_and_reset_on_refit(
+    estimator_cls: type, is_forest: bool, is_regressor: bool
+) -> None:
+    X, y = _regression_data() if is_regressor else _classification_data()
+    kwargs: dict[str, Any] = {"random_state": 0}
+    if is_forest:
+        kwargs["n_estimators"] = 2
+    model = estimator_cls(**algorithm_params(**kwargs)).fit(X, y)
 
-    tao.TAO_refine(clf, X, y, n_runs=0)
-    assert clf.feature_importances_.shape == (X.shape[1],)
+    attrs = (
+        ("mean_feature_importances_", "std_feature_importance_")
+        if is_forest
+        else ("feature_importances_",)
+    )
 
-    tao.TAO_refine(clf, X, y, n_runs=1)
+    for attr in attrs:
+        assert getattr(model, attr).shape == (X.shape[1],)
 
-    with pytest.raises(AttributeError, match="unavailable after TAO"):
-        clf.feature_importances_
+    TAO_refine(model, X, y, n_runs=0)
+    for attr in attrs:
+        assert getattr(model, attr).shape == (X.shape[1],)
 
-    clf.fit(X, y)
-    assert clf.feature_importances_.shape == (X.shape[1],)
+    TAO_refine(model, X, y, n_runs=1)
+    for attr in attrs:
+        with pytest.raises(AttributeError, match="unavailable after TAO"):
+            getattr(model, attr)
+
+    model.fit(X, y)
+    for attr in attrs:
+        assert getattr(model, attr).shape == (X.shape[1],)
 
 
 @pytest.mark.parametrize(
@@ -194,7 +217,6 @@ def test_tao_accepts_check_input_false() -> None:
         **algorithm_params(max_depth=1,
         pairwise_candidates=1,
         pairwise_penalty=1.0,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
     tao.TAO_refine(tree, X, y, n_runs=1, check_input=False)
@@ -220,13 +242,14 @@ def test_tao_refines_every_forest_tree(forest_cls, target) -> None:
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
         pairwise_penalty=1.0,
-        tao_n_runs=0,
         random_state=0,
         n_jobs=1,
     )).fit(X, y)
     handles_before = [est._est for est in forest.estimators_]
 
-    result = tao.TAO_refine(forest, X, y, n_runs=1, lambda_=0.0, n_jobs=2)
+    result = tao.TAO_refine(
+        forest, X, y, n_runs=1, lambda_=0.0, tao_pair_scale=1.5, n_jobs=2
+    )
 
     assert result is forest
     assert [est._est for est in forest.estimators_] == handles_before
@@ -250,7 +273,6 @@ def test_tao_reconsiders_retained_classifier_pair() -> None:
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
         pairwise_penalty=85.0,  # Former normalized cost 1.0 × 85 samples.
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -282,7 +304,6 @@ def test_tao_weights_change_the_accepted_classifier_update() -> None:
             inner_max_leaf_nodes=4,
             pairwise_candidates=1,
             pairwise_penalty=0.3,
-            tao_n_runs=0,
             random_state=0,
         )).fit(X, y)
         return tao.TAO_refine(
@@ -314,7 +335,6 @@ def test_tao_makes_forest_feature_importances_unavailable() -> None:
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
         pairwise_penalty=1.0,
-        tao_n_runs=0,
         random_state=0,
         n_jobs=1,
     )).fit(X, y)
@@ -335,7 +355,6 @@ def test_tao_accepts_improving_retained_regression_pair_multioutput() -> None:
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
         pairwise_penalty=42.5 / np.var(labels),  # Same cost in standardized units.
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -362,7 +381,6 @@ def test_tao_pair_scale_changes_pair_vs_dummy_choice() -> None:
             inner_max_depth=2,
             inner_max_leaf_nodes=4,
             pairwise_candidates=1,
-            tao_n_runs=0,
             random_state=0,
         )).fit(X, y)
 
@@ -377,55 +395,85 @@ def test_tao_pair_scale_changes_pair_vs_dummy_choice() -> None:
     assert high_scale.score(X, y) == pytest.approx(45 / 85)
 
 
+def test_tao_refine_reexported_at_top_level() -> None:
+    assert TAO_refine is tao.TAO_refine
+
+
 @pytest.mark.parametrize(
-    ("forest_cls", "target"),
+    "estimator_cls",
     [
-        (RandomSGForestClassifier, lambda y: y),
-        (RandomSGForestRegressor, lambda y: y.astype(float)),
+        SGTClassifier,
+        SGTRegressor,
+        RandomSGForestClassifier,
+        RandomSGForestRegressor,
     ],
 )
-def test_tao_pair_scale_defaults_and_forwards_through_forests(
-    forest_cls, target
+@pytest.mark.parametrize(
+    ("removed_param", "value"),
+    [
+        ("num_partitions", 2),
+        ("tao_n_runs", 1),
+        ("tao_lambda", 0.01),
+        ("tao_pair_scale", 2.0),
+        ("tao_pair_multiplier", 2.0),
+    ],
+)
+def test_removed_v1_constructor_params_raise_type_error(
+    estimator_cls: type, removed_param: str, value: Any
 ) -> None:
-    assert SGTClassifier().get_params()["tao_pair_scale"] == 2.0
-    assert SGTRegressor().get_params()["tao_pair_scale"] == 2.0
-    assert forest_cls().get_params()["tao_pair_scale"] == 2.0
+    with pytest.raises(TypeError):
+        estimator_cls(**{removed_param: value})
+
+
+@pytest.mark.parametrize(
+    ("estimator_cls", "is_forest", "is_regressor"),
+    [
+        (SGTClassifier, False, False),
+        (SGTRegressor, False, True),
+        (RandomSGForestClassifier, True, False),
+        (RandomSGForestRegressor, True, True),
+    ],
+)
+def test_branching_factor_get_set_params_and_forest_forwarding(
+    estimator_cls: type, is_forest: bool, is_regressor: bool
+) -> None:
+    est = estimator_cls()
+    assert est.get_params()["branching_factor"] == 2
+    assert "num_partitions" not in est.get_params()
+
+    est.set_params(branching_factor=3)
+    assert est.branching_factor == 3
+    assert est.get_params()["branching_factor"] == 3
 
     X, y = _tao_pair_interaction_data()
-    forest = forest_cls(
-        n_estimators=2,
-        bootstrap=False,
-        max_features=None,
-        pairwise_candidates=1,
-        tao_n_runs=0,
-        tao_pair_scale=1.7,
-        random_state=0,
-        n_jobs=1,
-    ).fit(X, target(y))
-
-    assert forest.tao_pair_scale == 1.7
-    assert all(tree.tao_pair_scale == 1.7 for tree in forest.estimators_)
+    y_fit = y.astype(float) if is_regressor else y
+    if is_forest:
+        est.set_params(n_estimators=2, bootstrap=False, max_features=None, n_jobs=1)
+    est.set_params(random_state=0).fit(X, y_fit)
+    if is_forest:
+        assert all(tree.branching_factor == 3 for tree in est.estimators_)
+        assert all(tree.tree_export()["num_partitions"] == 3 for tree in est.estimators_)
+    else:
+        assert est.tree_export()["num_partitions"] == 3
 
 
 @pytest.mark.parametrize("bad_scale", [-1.0, np.inf, np.nan])
 def test_tao_pair_scale_rejects_invalid_values(bad_scale: float) -> None:
     X, y = _tao_pair_interaction_data()
-    with pytest.raises(ValueError, match="tao_pair_scale"):
-        SGTClassifier(**algorithm_params(tao_n_runs=0, tao_pair_scale=bad_scale)).fit(X, y)
-
-    clf = SGTClassifier(**algorithm_params(tao_n_runs=0)).fit(X, y)
+    clf = SGTClassifier(**algorithm_params()).fit(X, y)
     with pytest.raises(ValueError, match="tao_pair_scale"):
         tao.TAO_refine(clf, X, y, tao_pair_scale=bad_scale)
 
 
-def test_fit_with_tao_accepts_string_labels() -> None:
+def test_tao_refine_accepts_string_labels() -> None:
     X, y = load_iris(return_X_y=True)
     labels = np.array(["setosa", "versicolor", "virginica"])[y]
-    clf = SGTClassifier(**algorithm_params(tao_n_runs=1, max_depth=2)).fit(X, labels)
+    clf = SGTClassifier(**algorithm_params(max_depth=2)).fit(X, labels)
+    tao.TAO_refine(clf, X, labels, n_runs=1)
     assert set(clf.predict(X)) <= set(labels)
 
 
-def test_fit_with_tao_applies_class_weight_once(monkeypatch) -> None:
+def test_tao_refine_applies_class_weight_once(monkeypatch) -> None:
     seen = []
     real = tao.TreeAlternatingOptimization
 
@@ -436,9 +484,45 @@ def test_fit_with_tao_applies_class_weight_once(monkeypatch) -> None:
     monkeypatch.setattr(tao, "TreeAlternatingOptimization", spy)
     X, y = load_iris(return_X_y=True)
     y = (y > 0).astype(int)
-    SGTClassifier(**algorithm_params(class_weight={0: 1.0, 1: 3.0}, tao_n_runs=1, max_depth=2)).fit(X, y)
+    clf = SGTClassifier(
+        **algorithm_params(class_weight={0: 1.0, 1: 3.0}, max_depth=2)
+    ).fit(X, y)
+    tao.TAO_refine(clf, X, y, n_runs=1)
     sw = seen[0]
     assert sw[y == 1][0] / sw[y == 0][0] == pytest.approx(3.0)
+
+
+def test_tao_refine_forest_respects_sample_weight() -> None:
+    X, y = _tao_pair_interaction_data()
+    sample_weight = np.ones(len(y))
+    sample_weight[40:50] = 20.0
+
+    def fit_and_refine(weights: np.ndarray | None) -> RandomSGForestClassifier:
+        forest = RandomSGForestClassifier(
+            **algorithm_params(
+                n_estimators=2,
+                bootstrap=False,
+                max_features=None,
+                max_depth=1,
+                inner_max_depth=2,
+                inner_max_leaf_nodes=4,
+                pairwise_candidates=1,
+                pairwise_penalty=0.3,
+                random_state=0,
+                n_jobs=1,
+            )
+        ).fit(X, y)
+        return tao.TAO_refine(
+            forest, X, y, sample_weight=weights, n_runs=1, lambda_=0.5
+        )
+
+    unweighted = fit_and_refine(None)
+    weighted = fit_and_refine(sample_weight)
+    unweighted_score = np.average(unweighted.predict(X) == y, weights=sample_weight)
+    weighted_score = np.average(weighted.predict(X) == y, weights=sample_weight)
+
+    assert not np.array_equal(unweighted.predict(X), weighted.predict(X))
+    assert weighted_score > unweighted_score
 
 
 def _square_in_cross_data(
@@ -461,9 +545,8 @@ def test_tao_lambda0_keeps_accuracy_when_children_share_a_class() -> None:
         **algorithm_params(max_depth=1,
         inner_max_depth=4,
         inner_max_leaf_nodes=9,
-        num_partitions=3,
+        branching_factor=3,
         pairwise_candidates=0,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
     before = clf.score(X, y)
@@ -473,12 +556,12 @@ def test_tao_lambda0_keeps_accuracy_when_children_share_a_class() -> None:
     assert clf.score(X, y) >= before
 
 
-@pytest.mark.parametrize("tao_n_runs", [0, None], ids=["no_fit_tao", "fit_tao"])
+@pytest.mark.parametrize("pre_refine", [False, True], ids=["fresh_fit", "after_tao"])
 @pytest.mark.parametrize("weighting", ["none", "sample_weight", "class_weight"])
-@pytest.mark.parametrize("num_partitions", [2, 3, 4])
+@pytest.mark.parametrize("branching_factor", [2, 3, 4])
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
 def test_tao_lambda0_never_lowers_weighted_training_accuracy(
-    seed: int, num_partitions: int, weighting: str, tao_n_runs: int | None
+    seed: int, branching_factor: int, weighting: str, pre_refine: bool
 ) -> None:
     X, y = _square_in_cross_data(seed, n_samples=600, n_features=3, noise=0.1)
     sample_weight = None
@@ -497,15 +580,15 @@ def test_tao_lambda0_never_lowers_weighted_training_accuracy(
 
     params: dict[str, Any] = dict(
         max_depth=1,
-        num_partitions=num_partitions,
+        branching_factor=branching_factor,
         inner_max_depth=4,
         inner_max_leaf_nodes=9,
         class_weight=class_weight,
         random_state=seed,
     )
-    if tao_n_runs is not None:
-        params["tao_n_runs"] = tao_n_runs
     clf = SGTClassifier(**algorithm_params(**params)).fit(X, y, sample_weight=sample_weight)
+    if pre_refine:
+        tao.TAO_refine(clf, X, y, sample_weight=sample_weight, n_runs=10, lambda_=0.0)
     before = np.average(clf.predict(X) == y, weights=effective)
 
     tao.TAO_refine(clf, X, y, sample_weight=sample_weight, lambda_=0.0)
@@ -553,11 +636,10 @@ def test_tao_two_children_reach_the_best_single_threshold(seed: int) -> None:
     X, y = _k2_threshold_data(seed)
     clf = SGTClassifier(
         **algorithm_params(max_depth=1,
-        num_partitions=2,
+        branching_factor=2,
         inner_max_depth=1,
         inner_max_leaf_nodes=2,
         pairwise_candidates=0,
-        tao_n_runs=0,
         random_state=seed,
     )).fit(X, y)
     export = clf.tree_export()
@@ -575,10 +657,10 @@ def test_tao_two_children_reach_the_best_single_threshold(seed: int) -> None:
 
 
 @pytest.mark.parametrize("criterion", ["squared_error", "absolute_error"])
-@pytest.mark.parametrize("num_partitions", [2, 3])
+@pytest.mark.parametrize("branching_factor", [2, 3])
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_tao_lambda0_never_raises_regression_training_loss(
-    seed: int, num_partitions: int, criterion: str
+    seed: int, branching_factor: int, criterion: str
 ) -> None:
     X, y = make_regression(
         n_samples=300, n_features=4, n_informative=3, noise=15.0, random_state=seed
@@ -586,10 +668,9 @@ def test_tao_lambda0_never_raises_regression_training_loss(
     reg = SGTRegressor(
         **algorithm_params(criterion=criterion,
         max_depth=2,
-        num_partitions=num_partitions,
+        branching_factor=branching_factor,
         inner_max_depth=3,
         inner_max_leaf_nodes=8,
-        tao_n_runs=0,
         random_state=seed,
     )).fit(X, y)
     if criterion == "squared_error":

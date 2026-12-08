@@ -205,20 +205,6 @@ def _resolve_pairwise_candidates(value: float, n_features: int) -> int:
     return ceil(float(value) * n_features)
 
 
-def _validate_tao_pair_scale(value: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise ValueError(  # noqa: TRY004 - sklearn parameters use ValueError
-            "tao_pair_scale must be finite and non-negative"
-        )
-    try:
-        scale = float(value)
-    except OverflowError:
-        scale = float("inf")
-    if not isfinite(scale) or scale < 0:
-        raise ValueError("tao_pair_scale must be finite and non-negative")
-    return scale
-
-
 def _validate_int(name: str, value: int, minimum: int) -> int:
     if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
         raise ValueError(f"{name} must be an int >= {minimum}")
@@ -279,7 +265,7 @@ class BaseShapeCART(BaseEstimator):
         self,
         *,
         criterion: str,
-        num_partitions: int,
+        branching_factor: int,
         max_depth: int | None,
         max_leaf_nodes: int | None,
         min_samples_leaf: int,
@@ -296,12 +282,9 @@ class BaseShapeCART(BaseEstimator):
         pairwise_candidates: float,
         pairwise_penalty: float,
         branching_penalty: float,
-        tao_n_runs: int,
-        tao_lambda: float,
-        tao_pair_scale: float,
     ) -> None:
         self.criterion = criterion
-        self.num_partitions = num_partitions
+        self.branching_factor = branching_factor
         self.max_depth = max_depth
         self.max_leaf_nodes = max_leaf_nodes
         self.min_samples_leaf = min_samples_leaf
@@ -318,9 +301,6 @@ class BaseShapeCART(BaseEstimator):
         self.pairwise_candidates = pairwise_candidates
         self.pairwise_penalty = pairwise_penalty
         self.branching_penalty = branching_penalty
-        self.tao_n_runs = tao_n_runs
-        self.tao_lambda = tao_lambda
-        self.tao_pair_scale = tao_pair_scale
 
     def _prepare_fit_config(
         self,
@@ -329,9 +309,10 @@ class BaseShapeCART(BaseEstimator):
         feature_dict: Mapping[int | str, Sequence[int | str]] | None,
         processed_features: ProcessedFeatures | None,
         column_names: list[str] | None,
-    ) -> tuple[ProcessedFeatures, float, int, tuple[Any, ...], dict[str, Any]]:
+    ) -> tuple[ProcessedFeatures, tuple[Any, ...], dict[str, Any]]:
         """Validate shared hyperparameters and build native constructor tail args."""
         inner_discretizer = _validate_inner_discretizer(self.inner_discretizer)
+        branching_factor = _validate_int("branching_factor", self.branching_factor, 2)
         resolved_features = _configure_processed_features(
             n_features,
             feature_dict=feature_dict,
@@ -350,8 +331,6 @@ class BaseShapeCART(BaseEstimator):
                 or value < 0
             ):
                 raise ValueError(f"{name} must be finite and non-negative")
-        tao_pair_scale = _validate_tao_pair_scale(self.tao_pair_scale)
-        tao_n_runs = _validate_int("tao_n_runs", self.tao_n_runs, 0)
 
         outer_depth = 0 if self.max_depth is None else int(self.max_depth)
         outer_leaves = 0 if self.max_leaf_nodes is None else int(self.max_leaf_nodes)
@@ -360,7 +339,7 @@ class BaseShapeCART(BaseEstimator):
             0 if self.inner_max_leaf_nodes is None else int(self.inner_max_leaf_nodes)
         )
         native_args = (
-            int(self.num_partitions),
+            branching_factor,
             int(self.min_samples_leaf),
             float(self.min_impurity_decrease),
             outer_depth,
@@ -380,13 +359,11 @@ class BaseShapeCART(BaseEstimator):
         native_kwargs: dict[str, Any] = {"inner_discretizer": inner_discretizer}
         return (
             resolved_features,
-            tao_pair_scale,
-            tao_n_runs,
             native_args,
             native_kwargs,
         )
 
-    def _commit_fit_and_tao(
+    def _commit_fit(
         self,
         *,
         est: Any,
@@ -395,13 +372,8 @@ class BaseShapeCART(BaseEstimator):
         column_names: list[str] | None,
         processed_features: ProcessedFeatures,
         extra_attrs: Mapping[str, Any],
-        tao_n_runs: int,
-        tao_pair_scale: float,
-        X32: np.ndarray,
-        tao_y: np.ndarray,
-        tao_sw: np.ndarray | None,
     ) -> None:
-        """Atomically assign fitted state and optionally run TAO refinement."""
+        """Atomically assign fitted state."""
         with _restore_on_error(self):
             self.n_outputs_ = n_outputs
             for attr, val in extra_attrs.items():
@@ -415,19 +387,6 @@ class BaseShapeCART(BaseEstimator):
             self._processed_features = processed_features
             self._est = est
             self._tao_refined_ = False
-            if tao_n_runs > 0:
-                from sgtlearn.tao import TAO_refine
-
-                TAO_refine(
-                    self,
-                    X32,
-                    tao_y,
-                    sample_weight=tao_sw,
-                    check_input=False,
-                    n_runs=tao_n_runs,
-                    lambda_=self.tao_lambda,
-                    tao_pair_scale=tao_pair_scale,
-                )
 
     def _validate_predict_X(
         self, X: np.ndarray, *, attributes: tuple[str, ...] = ("_est",)
@@ -442,9 +401,9 @@ class BaseShapeCART(BaseEstimator):
         """Normalized per-feature importances from the fitted tree.
 
         Length matches the number of logical features passed to ``fit``
-        (one-to-one with :attr:`processed_features_`). Available only after
-        training without TAO (``tao_n_runs=0``, the default)
-        and no later TAO refinement; otherwise raises ``AttributeError``. Warns
+        (one-to-one with :attr:`processed_features_`). Available after
+        ordinary ``fit`` unless refined with :func:`~sgtlearn.tao.TAO_refine`;
+        otherwise raises ``AttributeError``. Warns
         when the tree has pair nodes, whose gain is split equally between both
         features.
         """
@@ -542,7 +501,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     *shape function*. By default the shape function is a depth-limited inner
     tree over one logical feature; ``pairwise_candidates > 0`` also lets it use
     an ordinary axis-aligned CART over two logical features. The outer tree
-    routes those bins into at most ``num_partitions`` children. Training is
+    routes those bins into at most ``branching_factor`` children. Training is
     performed by the native ShapeCART C++ trainer exposed through
     ``ClassificationShapeGeneralizedTree``.
 
@@ -555,7 +514,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         Impurity criterion used both to grow each node's inner shape-function
         tree and to score outer-tree splits (``"log_loss"`` is an alias of
         ``"entropy"``).
-    num_partitions : int, default=2
+    branching_factor : int, default=2
         Maximum number of branches each outer split fans out into; a split may
         have fewer children. Must be at least ``2``. ``2`` reproduces a
         standard binary tree; larger values yield the ``SGT_K`` multi-way
@@ -621,17 +580,6 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         sample-weighted, output-averaged impurity improvement.
     branching_penalty : float, default=0.0
         Constant nonnegative cost per additional occupied child beyond two.
-    tao_n_runs : int, default=0
-        Maximum number of Tree Alternating Optimization (TAO) sweeps run at the
-        end of :meth:`fit` (see :func:`~sgtlearn.tao.TAO_refine`); sweeps stop
-        early once one makes no change. ``0`` disables TAO; any positive value
-        makes ``feature_importances_`` unavailable.
-    tao_lambda : float, default=0.0001
-        TAO per-sample complexity rate: at each internal node a non-constant
-        routing rule must beat the constant rule by more than ``tao_lambda``
-        times the number of samples reaching the node (weighted reward units).
-    tao_pair_scale : float, default=2.0
-        Multiplier applied to ``tao_lambda`` for pair routers during TAO.
     class_weight : dict, list of dict, or None, default=None
         Per-class multipliers. A single mapping applies to every output; for
         multi-output ``y`` of shape ``(n_samples, n_outputs)``, pass a list of
@@ -658,8 +606,8 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         Normalized impurity-based importances from the fitted tree. Index
         ``i`` corresponds to :attr:`processed_features_` entry ``i`` (same
         order as the logical features passed to the native trainer). Raises
-        ``AttributeError`` after TAO refinement. Ordinary fitting leaves
-        TAO disabled and makes this attribute available.
+        ``AttributeError`` after refinement with
+        :func:`~sgtlearn.tao.TAO_refine`.
     processed_features_ : ProcessedFeatures
         Resolved logical features used at :meth:`fit`. ``features[i]`` and
         ``logical_names[i]`` align with ``feature_importances_[i]``.
@@ -707,7 +655,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     ...     n_samples=200, n_classes=3, n_labels=1, random_state=0
     ... )
     >>> # Multi-output integer labels also work (one tree, joint impurity).
-    >>> clf_m = SGTClassifier(inner_max_depth=1, tao_n_runs=0, random_state=0)
+    >>> clf_m = SGTClassifier(inner_max_depth=1, random_state=0)
     >>> clf_m.fit(Xm, ym[:, :2]).predict(Xm[:3]).shape
     (3, 2)
     """
@@ -716,7 +664,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         self,
         *,
         criterion: str = "gini",
-        num_partitions: int = 2,
+        branching_factor: int = 2,
         max_depth: int | None = 4,
         max_leaf_nodes: int | None = None,
         min_samples_leaf: int = 4,
@@ -734,15 +682,12 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         pairwise_penalty: float = 0.0,
         branching_penalty: float = 0.0,
         class_weight: Mapping[Any, float] | Sequence[Mapping[Any, float]] | None = None,
-        tao_n_runs: int = 0,
-        tao_lambda: float = 0.0001,
-        tao_pair_scale: float = 2.0,
     ) -> None:
         """Store hyperparameters; training happens in :meth:`fit`."""
         self.class_weight = class_weight
         super().__init__(
             criterion=criterion,
-            num_partitions=num_partitions,
+            branching_factor=branching_factor,
             max_depth=max_depth,
             max_leaf_nodes=max_leaf_nodes,
             min_samples_leaf=min_samples_leaf,
@@ -759,9 +704,6 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             pairwise_candidates=pairwise_candidates,
             pairwise_penalty=pairwise_penalty,
             branching_penalty=branching_penalty,
-            tao_n_runs=tao_n_runs,
-            tao_lambda=tao_lambda,
-            tao_pair_scale=tao_pair_scale,
         )
 
     def fit(
@@ -806,8 +748,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         column_names = _column_names_from_X(X)
 
         # Validate and fit into locals; ``self`` changes only once the new
-        # tree is trained (and is restored if TAO then fails), so a rejected
-        # refit leaves a fitted model intact.
+        # tree is trained, so a rejected refit leaves a fitted model intact.
         if check_input:
             X32, y, y_enc, encoders, classes_list, n_classes_list, sw = (
                 _validate_classification_X_y(
@@ -862,8 +803,6 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         n_features = X32.shape[1]
         (
             resolved_features,
-            tao_pair_scale,
-            tao_n_runs,
             native_args,
             native_kwargs,
         ) = self._prepare_fit_config(
@@ -883,19 +822,13 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         y_u = native_y_array(y_enc, dtype=np.uint64)
         est.fit(X32, y_u, sample_weight=sw, features=resolved_features.to_native())
 
-        self._commit_fit_and_tao(
+        self._commit_fit(
             est=est,
             n_outputs=n_outputs,
             n_features=n_features,
             column_names=column_names,
             processed_features=resolved_features,
             extra_attrs={"_le": le, "classes_": classes, "n_classes_": n_classes},
-            tao_n_runs=tao_n_runs,
-            tao_pair_scale=tao_pair_scale,
-            X32=X32,
-            tao_y=y,
-            # raw weights: TAO applies class_weight itself
-            tao_sw=sample_weight,
         )
         return self
 
@@ -944,7 +877,7 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         Loss used both to grow each node's inner shape-function tree and to
         score outer-tree splits. ``"mse"`` and ``"mae"`` are accepted as
         aliases.
-    num_partitions : int, default=2
+    branching_factor : int, default=2
         Maximum number of branches each outer split fans out into; a split may
         have fewer children. Must be at least ``2``. ``2`` reproduces a
         standard binary tree; larger values yield the ``SGT_K`` multi-way
@@ -1002,17 +935,6 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         sample-weighted, output-averaged impurity improvement.
     branching_penalty : float, default=0.0
         Constant nonnegative cost per additional occupied child beyond two.
-    tao_n_runs : int, default=0
-        Maximum number of Tree Alternating Optimization (TAO) sweeps run at the
-        end of :meth:`fit` (see :func:`~sgtlearn.tao.TAO_refine`); sweeps stop
-        early once one makes no change. ``0`` disables TAO; any positive value
-        makes ``feature_importances_`` unavailable.
-    tao_lambda : float, default=0.0001
-        TAO per-sample complexity rate: at each internal node a non-constant
-        routing rule must beat the constant rule by more than ``tao_lambda``
-        times the number of samples reaching the node (weighted reward units).
-    tao_pair_scale : float, default=2.0
-        Multiplier applied to ``tao_lambda`` for pair routers during TAO.
 
     Attributes
     ----------
@@ -1028,8 +950,8 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         Normalized impurity-based importances from the fitted tree. Index
         ``i`` corresponds to :attr:`processed_features_` entry ``i`` (same
         order as the logical features passed to the native trainer). Raises
-        ``AttributeError`` after TAO refinement. Ordinary fitting leaves
-        TAO disabled and makes this attribute available.
+        ``AttributeError`` after refinement with
+        :func:`~sgtlearn.tao.TAO_refine`.
     processed_features_ : ProcessedFeatures
         Resolved logical features used at :meth:`fit`. ``features[i]`` and
         ``logical_names[i]`` align with ``feature_importances_[i]``.
@@ -1091,7 +1013,7 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         self,
         *,
         criterion: str = "squared_error",
-        num_partitions: int = 2,
+        branching_factor: int = 2,
         max_depth: int | None = 4,
         max_leaf_nodes: int | None = None,
         min_samples_leaf: int = 4,
@@ -1108,13 +1030,10 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         pairwise_candidates: float = 0,
         pairwise_penalty: float = 0.0,
         branching_penalty: float = 0.0,
-        tao_n_runs: int = 0,
-        tao_lambda: float = 0.0001,
-        tao_pair_scale: float = 2.0,
     ) -> None:
         super().__init__(
             criterion=criterion,
-            num_partitions=num_partitions,
+            branching_factor=branching_factor,
             max_depth=max_depth,
             max_leaf_nodes=max_leaf_nodes,
             min_samples_leaf=min_samples_leaf,
@@ -1131,9 +1050,6 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
             pairwise_candidates=pairwise_candidates,
             pairwise_penalty=pairwise_penalty,
             branching_penalty=branching_penalty,
-            tao_n_runs=tao_n_runs,
-            tao_lambda=tao_lambda,
-            tao_pair_scale=tao_pair_scale,
         )
 
     def fit(
@@ -1175,8 +1091,7 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         column_names = _column_names_from_X(X)
 
         # Validate and fit into locals; ``self`` changes only once the new
-        # tree is trained (and is restored if TAO then fails), so a rejected
-        # refit leaves a fitted model intact.
+        # tree is trained, so a rejected refit leaves a fitted model intact.
         if check_input:
             X, y = _check_regression_X_y(X, y)
         X32 = _as_native_X(X)
@@ -1188,8 +1103,6 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         n_features = X32.shape[1]
         (
             resolved_features,
-            tao_pair_scale,
-            tao_n_runs,
             native_args,
             native_kwargs,
         ) = self._prepare_fit_config(
@@ -1206,18 +1119,13 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         _warn_if_mae_cd_disabled(self.criterion)
         est.fit(X32, y32, sample_weight=sw, features=resolved_features.to_native())
 
-        self._commit_fit_and_tao(
+        self._commit_fit(
             est=est,
             n_outputs=n_outputs,
             n_features=n_features,
             column_names=column_names,
             processed_features=resolved_features,
             extra_attrs={"_target_scaler": target_scaler},
-            tao_n_runs=tao_n_runs,
-            tao_pair_scale=tao_pair_scale,
-            X32=X32,
-            tao_y=y2,
-            tao_sw=sw,
         )
         return self
 

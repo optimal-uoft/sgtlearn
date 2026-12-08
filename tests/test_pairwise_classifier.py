@@ -13,7 +13,7 @@ from tests.constants import algorithm_params
 def test_pairwise_candidates_zero_preserves_legacy_predictions(estimator) -> None:
     X = np.array([[-2.0, 0.0], [-1.0, 1.0], [1.0, -1.0], [2.0, 0.0]])
     y = np.array([0, 0, 1, 1]) if estimator is SGTClassifier else np.array([0.0, 0.0, 1.0, 1.0])
-    common = dict(max_depth=2, tao_n_runs=0, random_state=0)
+    common = dict(max_depth=2, random_state=0)
     implicit = estimator(**algorithm_params(**common)).fit(X, y)
     explicit = estimator(**algorithm_params(pairwise_candidates=0, **common)).fit(X, y)
     np.testing.assert_array_equal(implicit.predict(X), explicit.predict(X))
@@ -24,7 +24,7 @@ def test_pairwise_candidates_zero_preserves_legacy_predictions(estimator) -> Non
 def test_pairwise_candidates_rejects_invalid_values(estimator, value) -> None:
     y = np.array([0, 1, 0, 1]) if estimator is SGTClassifier else np.array([0.0, 1.0, 0.0, 1.0])
     with pytest.raises(ValueError):
-        estimator(**algorithm_params(pairwise_candidates=value, tao_n_runs=0)).fit(np.zeros((4, 2)), y)
+        estimator(**algorithm_params(pairwise_candidates=value)).fit(np.zeros((4, 2)), y)
 
 
 @pytest.mark.parametrize("estimator", [SGTClassifier, SGTRegressor])
@@ -32,7 +32,7 @@ def test_pairwise_candidates_rejects_invalid_values(estimator, value) -> None:
 def test_pairwise_penalty_rejects_invalid_values(estimator, value) -> None:
     y = np.array([0, 1, 0, 1]) if estimator is SGTClassifier else np.array([0.0, 1.0, 0.0, 1.0])
     with pytest.raises(ValueError):
-        estimator(**algorithm_params(pairwise_penalty=value, tao_n_runs=0)).fit(np.zeros((4, 2)), y)
+        estimator(**algorithm_params(pairwise_penalty=value)).fit(np.zeros((4, 2)), y)
 
 
 @pytest.mark.parametrize("estimator", [SGTClassifier, SGTRegressor])
@@ -41,7 +41,7 @@ def test_pair_candidates_are_restricted_to_max_features_subset(estimator) -> Non
     y = np.array([0, 1, 1, 0]) if estimator is SGTClassifier else np.array([0.0, 1.0, 1.0, 0.0])
     model = estimator(
         **algorithm_params(max_features=1, pairwise_candidates=1, max_depth=1,
-        inner_max_depth=2, inner_max_leaf_nodes=4, tao_n_runs=0, random_state=0,
+        inner_max_depth=2, inner_max_leaf_nodes=4, random_state=0,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0].get("routing_kind") != "pair"
 
@@ -51,7 +51,7 @@ def test_exact_final_tie_favors_univariate_route() -> None:
     y = np.array([0, 1] * 4)
     model = SGTClassifier(
         **algorithm_params(pairwise_candidates=1, max_depth=1, inner_max_depth=2,
-        inner_max_leaf_nodes=4, tao_n_runs=0, random_state=0,
+        inner_max_leaf_nodes=4, random_state=0,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0].get("routing_kind") != "pair"
 
@@ -62,13 +62,12 @@ def test_continuous_pair_captures_xor_and_exports_native_router() -> None:
     X = np.repeat(quadrants, counts, axis=0)
     y = np.repeat(np.array([0, 1, 1, 0]), counts)
 
-    baseline = SGTClassifier(**algorithm_params(max_depth=1, tao_n_runs=0, random_state=0)).fit(X, y)
+    baseline = SGTClassifier(**algorithm_params(max_depth=1, random_state=0)).fit(X, y)
     paired = SGTClassifier(
         **algorithm_params(max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -102,7 +101,6 @@ def test_pair_search_excludes_features_without_valid_univariate_splits(
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -126,7 +124,6 @@ def test_float_and_excess_pair_budgets_fit_available_interaction(
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=budget,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -146,7 +143,6 @@ def test_pair_ranking_tie_uses_logical_feature_indices() -> None:
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -164,7 +160,6 @@ def test_pairwise_penalty_switches_selection_without_blocking_univariate() -> No
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )
 
@@ -185,12 +180,11 @@ def test_continuous_pair_supports_three_way_routing() -> None:
     y = np.tile(np.array([0, 1, 1, 2]), 32)
 
     paired = SGTClassifier(
-        **algorithm_params(num_partitions=3,
+        **algorithm_params(branching_factor=3,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
