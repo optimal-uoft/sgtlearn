@@ -13,7 +13,7 @@ def test_or_pair_survives_unprofitable_univariate_growth():
     # Each feature improves total Gini by 0.5; the pair improves it by 1.5.
     model = SGTClassifier(
         **algorithm_params(max_depth=1, inner_max_depth=2, inner_max_leaf_nodes=4,
-        min_impurity_decrease=0.8, pairwise_candidates=1, tao_n_runs=0,
+        min_impurity_decrease=0.8, pairwise_candidates=1,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0]["features"] == [0, 1]
     np.testing.assert_array_equal(model.predict(X), y)
@@ -40,9 +40,9 @@ def test_weighted_pair_screening_is_independent_of_growth_costs(
         variance = np.average((target - np.average(target, weights=weights)) ** 2, weights=weights)
         alpha /= variance if criterion == "squared_error" else np.sqrt(variance)
     kwargs = dict(
-        criterion=criterion, num_partitions=3, max_leaf_nodes=3, max_depth=1,
+        criterion=criterion, branching_factor=3, max_leaf_nodes=3, max_depth=1,
         inner_max_depth=2, inner_max_leaf_nodes=4, min_impurity_decrease=alpha,
-        pairwise_candidates=1, tao_n_runs=0,
+        pairwise_candidates=1,
     )
     model = estimator(**algorithm_params(**kwargs)).fit(X, y, sample_weight=weights)
     assert model.tree_export()["nodes"][0]["features"] == [0, 1]
@@ -62,6 +62,6 @@ def test_raw_zero_gain_or_infeasible_features_do_not_create_pairs(minimum_leaf):
         X, y = np.repeat(X, [4, 2, 2, 0], axis=0), np.repeat(y, [4, 2, 2, 0])
     model = SGTClassifier(
         **algorithm_params(max_depth=1, min_samples_leaf=minimum_leaf, pairwise_candidates=1,
-        inner_max_depth=2, inner_max_leaf_nodes=4, tao_n_runs=0,
+        inner_max_depth=2, inner_max_leaf_nodes=4,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0]["is_leaf"]

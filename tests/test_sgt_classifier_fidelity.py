@@ -16,7 +16,7 @@ from sklearn.datasets import load_breast_cancer, make_classification
 from sklearn.metrics import accuracy_score, log_loss
 from sklearn.tree import DecisionTreeClassifier
 
-from sgtlearn import RandomSGForestClassifier, SGTClassifier
+from sgtlearn import RandomSGForestClassifier, SGTClassifier, tao
 from tests.constants import algorithm_params
 from tests.discretizer_grid import n_outputs_params
 
@@ -55,9 +55,10 @@ def test_sgt_train_accuracy_at_least_sklearn_decision_tree(
         coordinate_descent_max_iters=25,
         coordinate_descent_patience=6,
         random_state=42,
-        tao_n_runs=tao_n_runs,
     ))
     sgt.fit(X, y)
+    if tao_n_runs:
+        tao.TAO_refine(sgt, X, y, n_runs=tao_n_runs, lambda_=0.0)
 
     dt = DecisionTreeClassifier(
         criterion="entropy" if criterion == "log_loss" else criterion,
@@ -95,9 +96,11 @@ def test_sgt_matches_sklearn_decision_tree_inner_depth_one_defaults(
     sk_criterion = "entropy" if criterion == "log_loss" else criterion
 
     sgt = SGTClassifier(
-        **algorithm_params(criterion=criterion, inner_max_depth=1, tao_n_runs=tao_n_runs
-    ))
+        **algorithm_params(criterion=criterion, inner_max_depth=1)
+    )
     sgt.fit(X, y)
+    if tao_n_runs:
+        tao.TAO_refine(sgt, X, y, n_runs=tao_n_runs, lambda_=0.0)
 
     dt = DecisionTreeClassifier(criterion=sk_criterion)
     dt.fit(X, y)
@@ -140,9 +143,9 @@ def _proba_data(n_outputs: int):
 @pytest.mark.parametrize(
     "make_model",
     [
-        lambda: SGTClassifier(max_depth=6, tao_n_runs=0, random_state=0),
+        lambda: SGTClassifier(max_depth=6, random_state=0),
         lambda: RandomSGForestClassifier(
-            n_estimators=3, max_depth=6, tao_n_runs=0, random_state=0
+            n_estimators=3, max_depth=6, random_state=0
         ),
     ],
     ids=["tree", "forest"],

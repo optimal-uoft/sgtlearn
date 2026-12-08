@@ -5,11 +5,9 @@ Ensembles
 
 Bootstrap-aggregated random forests over Shape Generalized Trees.
 
-Both forest estimators accept ``branching_penalty``, ``tao_n_runs``,
-``tao_lambda``, and ``tao_pair_scale``; these are
-forwarded to each base tree and TAO runs on that tree's bootstrap sample (or
-the full training set when ``bootstrap=False``) at the end of each tree's
-``fit``. See :doc:`tao` for post-hoc refinement on the full ``(X, y)``.
+Forest ``fit()`` runs ShapeCART induction only on each base tree. To apply TAO
+refinement to a fitted forest, call :func:`~sgtlearn.tao.TAO_refine` explicitly
+after ``fit()`` (see :doc:`tao`).
 
 Multi-output ``y`` is supported the same way as for single trees
 (see :doc:`estimators`): one joint forest over all outputs, with sklearn-shaped

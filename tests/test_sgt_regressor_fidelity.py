@@ -13,7 +13,7 @@ import pytest
 from sklearn.datasets import load_diabetes
 from sklearn.tree import DecisionTreeRegressor
 
-from sgtlearn import SGTRegressor
+from sgtlearn import SGTRegressor, tao
 from tests.constants import algorithm_params
 from tests.discretizer_grid import n_outputs_params
 
@@ -57,10 +57,11 @@ def test_sgt_train_error_at_most_sklearn_decision_tree(tao_n_runs: int) -> None:
             coordinate_descent_max_iters=25,
             coordinate_descent_patience=6,
             random_state=42,
-            tao_n_runs=tao_n_runs,
         )
     )
     sgt.fit(X, y)
+    if tao_n_runs:
+        tao.TAO_refine(sgt, X, y, n_runs=tao_n_runs, lambda_=0.0)
     dt = DecisionTreeRegressor(
         criterion="squared_error",
         max_depth=max_depth,
@@ -85,9 +86,11 @@ def test_sgt_matches_sklearn_decision_tree_inner_depth_one(
     """``inner_max_depth=1``: in-sample predictions match sklearn for MSE and MAE."""
     X, y = _load_xy(n_outputs)
     sgt = SGTRegressor(
-        **algorithm_params(criterion=criterion, inner_max_depth=1, tao_n_runs=tao_n_runs
-    ))
+        **algorithm_params(criterion=criterion, inner_max_depth=1)
+    )
     sgt.fit(X, y)
+    if tao_n_runs:
+        tao.TAO_refine(sgt, X, y, n_runs=tao_n_runs, lambda_=0.0)
     dt = DecisionTreeRegressor(criterion=criterion, random_state=0)
     dt.fit(X, y)
     pred = sgt.predict(X)

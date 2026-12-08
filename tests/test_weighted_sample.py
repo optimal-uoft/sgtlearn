@@ -16,7 +16,7 @@ from sgtlearn._weights import (
     effective_sample_weight_classification,
     normalize_sample_weight,
 )
-from tests.constants import TEST_TAO_N_RUNS, algorithm_params
+from tests.constants import algorithm_params
 from tests.discretizer_grid import n_outputs_params
 
 
@@ -52,7 +52,6 @@ def test_sgt_classifier_weighted_inner_depth_one_matches_sklearn(
         **algorithm_params(criterion=criterion,
         inner_max_depth=1,
         random_state=42,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     sgt.fit(X, y, sample_weight=sample_weight)
 
@@ -87,7 +86,6 @@ def test_sgt_classifier_class_weight_times_sample_weight_matches_sklearn() -> No
         inner_max_depth=1,
         class_weight=class_weight,
         random_state=7,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     sgt.fit(X, y, sample_weight=sample_weight)
 
@@ -125,7 +123,6 @@ def test_sgt_regressor_weighted_inner_depth_one_matches_sklearn(
         **algorithm_params(criterion=criterion,
         inner_max_depth=1,
         max_depth=3,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     sgt.fit(X, y, sample_weight=sample_weight)
 
@@ -158,7 +155,6 @@ def test_random_sg_forest_classifier_weighted_inner_depth_one_matches_sklearn(
         inner_max_depth=1,
         max_features=None,
         random_state=42,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     forest.fit(X, y, sample_weight=sample_weight)
 
@@ -181,7 +177,6 @@ def test_random_sg_forest_classifier_applies_class_weight_once() -> None:
         bootstrap=False,
         class_weight=class_weight,
         random_state=0,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     forest.fit(X, y)
 
@@ -219,7 +214,6 @@ def test_random_sg_forest_classifier_class_weight_times_sample_weight_matches_sk
         max_features=None,
         class_weight=class_weight,
         random_state=7,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     forest.fit(X, y, sample_weight=sample_weight)
 
@@ -248,7 +242,6 @@ def test_random_sg_forest_regressor_weighted_inner_depth_one_matches_sklearn(
         inner_max_depth=1,
         max_depth=3,
         max_features=None,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ))
     forest.fit(X, y, sample_weight=sample_weight)
 
@@ -294,7 +287,7 @@ def test_normalize_sample_weight_allows_zero_with_positive_weight() -> None:
 def test_zero_weight_row_has_no_regressor_contribution() -> None:
     X = np.array([[0.0], [1.0], [2.0], [100.0]])
     y = np.array([0.0, 0.0, 1.0, 100.0])
-    params = {"max_depth": 2, "tao_n_runs": 0, "random_state": 0}
+    params = {"max_depth": 2, "random_state": 0}
 
     weighted = SGTRegressor(**algorithm_params(**params)).fit(X, y, sample_weight=[1.0, 1.0, 1.0, 0.0])
     omitted = SGTRegressor(**algorithm_params(**params)).fit(X[:3], y[:3])

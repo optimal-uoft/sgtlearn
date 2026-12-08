@@ -17,7 +17,6 @@ from sklearn.datasets import make_classification, make_regression
 from sklearn.exceptions import NotFittedError
 
 from sgtlearn import SGTClassifier, SGTRegressor, plot_tree
-from tests.constants import TEST_TAO_N_RUNS
 
 
 @pytest.fixture
@@ -28,7 +27,6 @@ def fitted_classifier():
         inner_max_depth=2,
         inner_max_leaf_nodes=8,
         random_state=0,
-        tao_n_runs=TEST_TAO_N_RUNS,
     )).fit(X, y)
 
 
@@ -40,7 +38,6 @@ def fitted_regressor():
         inner_max_depth=2,
         inner_max_leaf_nodes=8,
         random_state=0,
-        tao_n_runs=TEST_TAO_N_RUNS,
     )).fit(X, y)
 
 
@@ -134,7 +131,7 @@ def test_plot_tree_custom_feature_names(fitted_classifier):
 def test_plot_tree_explicit_feature_names_override_stored_names():
     X = pd.DataFrame({"stored_name": np.arange(20, dtype=float)})
     y = np.repeat([0, 1], 10)
-    estimator = SGTClassifier(**algorithm_params(max_depth=1, tao_n_runs=0, random_state=0)).fit(
+    estimator = SGTClassifier(**algorithm_params(max_depth=1, random_state=0)).fit(
         X, y, feature_dict={"stored_name": ["stored_name"]}
     )
 
@@ -233,7 +230,6 @@ def test_plot_tree_pair_heatmap_reuses_exported_router_and_axes():
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
     fig, ax = plt.subplots()
@@ -272,12 +268,11 @@ def test_plot_tree_pair_heatmap_renders_categories_and_missing_cells(pair_kind):
     X = np.repeat(states, [40, 31, 30, 29, 28, 27, 26, 25, 24], axis=0)
     y = np.repeat(np.arange(9), [40, 31, 30, 29, 28, 27, 26, 25, 24])
     est = SGTClassifier(
-        **algorithm_params(num_partitions=9,
+        **algorithm_params(branching_factor=9,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=5,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, feature_dict=feature_dict)
 
@@ -303,7 +298,6 @@ def test_plot_tree_pair_heatmap_renders_without_training_data():
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y)
 
@@ -341,7 +335,7 @@ def test_plot_tree_regressor_leaf_labels(n_outputs, max_depth):
     X = rng.normal(size=(300, 3))
     y = X[:, 0] + np.sin(X[:, 1])
     Y = y if n_outputs == 1 else np.column_stack([y, -y])
-    est = SGTRegressor(**algorithm_params(max_depth=3, random_state=0, tao_n_runs=TEST_TAO_N_RUNS)).fit(
+    est = SGTRegressor(**algorithm_params(max_depth=3, random_state=0)).fit(
         X, Y
     )
 
@@ -361,7 +355,7 @@ def test_plot_tree_multi_output_classifier_labels_every_output():
     rng = np.random.default_rng(0)
     X = rng.normal(size=(300, 3))
     Y = np.column_stack([X[:, 0] > 0, np.digitize(X[:, 1], [-1.0, 1.0])])
-    est = SGTClassifier(**algorithm_params(max_depth=2, random_state=0, tao_n_runs=TEST_TAO_N_RUNS)).fit(
+    est = SGTClassifier(**algorithm_params(max_depth=2, random_state=0)).fit(
         X, Y
     )
 

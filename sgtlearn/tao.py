@@ -6,6 +6,8 @@ See :func:`TAO_refine`.
 
 from __future__ import annotations
 
+from math import isfinite
+from numbers import Real
 from typing import TypeVar
 
 import numpy as np
@@ -30,7 +32,7 @@ from sgtlearn.base import (
     _as_native_y,
     _check_regression_X_y,
     _resolve_classification_sample_weight,
-    _validate_tao_pair_scale,
+    _validate_int,
 )
 from sgtlearn.ensemble._random_sgforest import RandomSGForest
 from sgtlearn.ensemble.random_sgforest_classifier import RandomSGForestClassifier
@@ -39,6 +41,20 @@ from sgtlearn.ensemble.random_sgforest_regressor import RandomSGForestRegressor
 __all__ = ["TAO_refine"]
 
 TaoModel = TypeVar("TaoModel", bound=BaseShapeCART | RandomSGForest)
+
+
+def _validate_tao_pair_scale(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError(  # noqa: TRY004 - sklearn parameters use ValueError
+            "tao_pair_scale must be finite and non-negative"
+        )
+    try:
+        scale = float(value)
+    except OverflowError:
+        scale = float("inf")
+    if not isfinite(scale) or scale < 0:
+        raise ValueError("tao_pair_scale must be finite and non-negative")
+    return scale
 
 
 def _tao_targets(model: TaoModel) -> list[SGTClassifier | SGTRegressor]:
@@ -222,6 +238,7 @@ def TAO_refine(
         finite.
     """
     tao_pair_scale = _validate_tao_pair_scale(tao_pair_scale)
+    n_runs = _validate_int("n_runs", n_runs, 0)
     targets = _tao_targets(model)
     X, y = _validate_X_y(model, X, y, check_input=check_input)
     all_scaled_reg = all(

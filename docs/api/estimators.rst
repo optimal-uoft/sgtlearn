@@ -5,19 +5,18 @@ Estimators
 
 Single Shape Generalized Tree estimators following the scikit-learn API.
 
-Both estimators accept ``tao_n_runs``, ``tao_lambda``, and ``tao_pair_scale``;
-TAO runs automatically at the end of :meth:`SGTClassifier.fit` /
-:meth:`SGTRegressor.fit` only when ``tao_n_runs > 0`` (the default is ``0``).
-See :doc:`tao` for behaviour and post-hoc :func:`~sgtlearn.tao.TAO_refine`.
+:meth:`SGTClassifier.fit` and :meth:`SGTRegressor.fit` run ShapeCART induction
+only. To apply Tree-Alternating Optimization (TAO) refinement after fitting,
+call :func:`~sgtlearn.tao.TAO_refine` explicitly (see :doc:`tao`).
 
-After fitting with TAO disabled, :attr:`~sgtlearn.BaseShapeCART.feature_importances_`
+After ordinary ``fit()``, :attr:`~sgtlearn.BaseShapeCART.feature_importances_`
 gives normalized impurity importances over logical features, aligned with
 :attr:`~sgtlearn.BaseShapeCART.processed_features_`. Forests expose
 :attr:`~sgtlearn.RandomSGForestClassifier.mean_feature_importances_`
 and :attr:`~sgtlearn.RandomSGForestClassifier.std_feature_importance_`
-instead (see :doc:`ensemble`). After any positive-run TAO refinement these
-attributes are unavailable; see :doc:`../tutorials/feature-importance` for
-permutation importance.
+instead (see :doc:`ensemble`). After any positive-run :func:`~sgtlearn.tao.TAO_refine`
+call these attributes are unavailable; see :doc:`../tutorials/feature-importance`
+for permutation importance.
 
 Multi-output targets
 --------------------
@@ -54,7 +53,7 @@ the score for an actual ``k``-child split is
    W_p H_p - \sum_c W_c H_c - \alpha - \lambda(k-2) - \gamma I_{pair}.
 
 Here ``alpha`` is ``min_impurity_decrease``, ``lambda`` is
-``branching_penalty`` (not TAO's ``tao_lambda``), and ``gamma`` is
+``branching_penalty`` (not TAO's ``lambda_``), and ``gamma`` is
 ``pairwise_penalty``. These costs are
 constant and applied once; they are not scaled by sample mass, and scores are
 not divided by leaf cost. Only finite scores strictly greater than double
@@ -145,9 +144,10 @@ Without TAO, pair gains are divided equally between the two logical features. Ac
 because this attribution is intentionally a symmetric convention rather than
 a unique or fully trustworthy decomposition.
 
-Pair-aware TAO is available through ``tao_pair_scale`` (default ``2.0``): it
-is finite and non-negative, affects only the TAO complexity penalty, and TAO
-only reconsiders pairs retained during initial screening. After TAO,
+Pair-aware TAO is available through ``tao_pair_scale`` (default ``2.0``) on
+:func:`~sgtlearn.tao.TAO_refine`: it is finite and non-negative, affects only
+the TAO complexity penalty, and TAO only reconsiders pairs retained during
+initial screening. After TAO,
 ``feature_importances_`` is unavailable. The existing ``plot_tree`` API renders
 exact Shape²CART routing heatmaps with partition-changing threshold labels,
 categorical labels and missing-value margins; passing ``X`` adds marginal

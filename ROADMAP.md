@@ -41,6 +41,8 @@ and the umbrella issue [#27](https://github.com/optimal-uoft/sgtlearn/issues/27)
 - [x] Coding-agent guide and `llms.txt`
 
 ## v1.0.0
+- [x] Separate TAO refinement from ShapeCART estimators ([#93](https://github.com/optimal-uoft/sgtlearn/issues/93))
+- [x] Rename `num_partitions` to `branching_factor` ([#94](https://github.com/optimal-uoft/sgtlearn/issues/94))
 - [ ] Cross-Feature Tree Binning (Similar to [DPDT](https://github.com/KohlerHECTOR/DPDTreeEstimator)) 
 - [ ] Boosting
 - [ ] Default Optuna Support

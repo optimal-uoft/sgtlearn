@@ -11,7 +11,6 @@ from sgtlearn._export import (
     _pair_switch_boundaries,
     _route_samples,
 )
-from tests.constants import TEST_TAO_N_RUNS
 
 
 def test_merge_adjacent_bins_only_when_partition_matches() -> None:
@@ -78,7 +77,6 @@ def test_route_samples_partitions_every_parent_row_once() -> None:
         inner_max_depth=2,
         inner_max_leaf_nodes=8,
         random_state=0,
-        tao_n_runs=TEST_TAO_N_RUNS,
     ).fit(X, y)
     tree = estimator.tree_export()
     reach = _route_samples(tree, X)

@@ -26,16 +26,15 @@ def test_continuous_pair_regression_uses_three_way_router(criterion: str) -> Non
     X, y, sample_weight = _three_way_quadrants()
 
     baseline = SGTRegressor(
-        **algorithm_params(criterion=criterion, num_partitions=3, max_depth=1, tao_n_runs=0, random_state=0
+        **algorithm_params(criterion=criterion, branching_factor=3, max_depth=1, random_state=0
     )).fit(X, y, sample_weight=sample_weight)
     paired = SGTRegressor(
         **algorithm_params(criterion=criterion,
-        num_partitions=3,
+        branching_factor=3,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=sample_weight)
 
@@ -62,12 +61,11 @@ def test_continuous_pair_regression_preserves_multioutput_contract(
 
     paired = SGTRegressor(
         **algorithm_params(criterion=criterion,
-        num_partitions=3,
+        branching_factor=3,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=sample_weight)
 
@@ -80,12 +78,11 @@ def test_continuous_pair_regression_preserves_multioutput_contract(
 def test_regression_pair_importances_warn_and_split_gain_equally() -> None:
     X, y, sample_weight = _three_way_quadrants()
     model = SGTRegressor(
-        **algorithm_params(num_partitions=3,
+        **algorithm_params(branching_factor=3,
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,
         pairwise_candidates=1,
-        tao_n_runs=0,
         random_state=0,
     )).fit(X, y, sample_weight=sample_weight)
 

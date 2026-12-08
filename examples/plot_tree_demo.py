@@ -176,13 +176,13 @@ save(plt.gcf(), "06_classifier_custom_palette.png")
 
 
 # ---------------------------------------------------------------------------
-# 7. Multi-way partitioning — ``num_partitions > 2`` fans out up to K children.
+# 7. Multi-way partitioning — ``branching_factor > 2`` fans out up to K children.
 # ---------------------------------------------------------------------------
 # The default pastel sequence has 8 colors; partitions beyond that cycle. For
 # a K-way tree, ``cmap`` should provide at least K distinguishable colors.
 
 clf_3way = SGTClassifier(
-    num_partitions=3,
+    branching_factor=3,
     max_depth=2,
     inner_max_depth=2,
     inner_max_leaf_nodes=8,
@@ -226,7 +226,6 @@ clf_cat = SGTClassifier(
     inner_max_leaf_nodes=3,  # force some categories to share a bucket
     min_samples_leaf=5,
     random_state=0,
-    tao_n_runs=0,
     max_features=None,
 ).fit(X_cat, y_cat, feature_dict={"species": list(species_levels)})
 

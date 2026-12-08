@@ -45,7 +45,6 @@ def test_forest_predict_rejects_feature_count_mismatch() -> None:
         n_estimators=1,
         bootstrap=False,
         max_features=None,
-        tao_n_runs=0,
         random_state=0,
     ).fit(X, y)
 
@@ -59,7 +58,7 @@ def test_forest_predict_rejects_feature_count_mismatch() -> None:
 def test_forest_predict_accepts_list_input(estimator_cls) -> None:
     X = np.array([[0.0, 0.0], [1.0, 1.0], [0.1, 0.2], [0.9, 0.8]])
     y = np.array([0, 1, 0, 1])
-    forest = estimator_cls(n_estimators=2, tao_n_runs=0, random_state=0).fit(X, y)
+    forest = estimator_cls(n_estimators=2, random_state=0).fit(X, y)
 
     np.testing.assert_array_equal(forest.predict(X.tolist()), forest.predict(X))
 
@@ -82,7 +81,6 @@ def test_forest_fit_rejects_float32_overflow_in_row_bootstrap_skips(
         bootstrap=True,
         max_samples=6,
         random_state=forest_seed,
-        tao_n_runs=0,
     )
 
     with pytest.raises(ValueError, match=r"too large for dtype\('float32'\)"):
@@ -102,7 +100,6 @@ def test_bootstrap_keeps_samples_targets_and_weights_aligned() -> None:
         max_depth=2,
         inner_max_depth=1,
         max_features=None,
-        tao_n_runs=0,
     ).fit(X, y, sample_weight=sample_weight)
 
     tree_seed = int(check_random_state(forest_seed).randint(np.iinfo(np.int32).max))
@@ -112,7 +109,6 @@ def test_bootstrap_keeps_samples_targets_and_weights_aligned() -> None:
         max_depth=2,
         inner_max_depth=1,
         max_features=None,
-        tao_n_runs=0,
     ).fit(X[indices], y[indices], sample_weight=sample_weight[indices])
 
     np.testing.assert_allclose(forest.estimators_[0].predict(X), manual.predict(X))
@@ -142,7 +138,6 @@ def test_classifier_probabilities_are_the_mean_in_shared_label_space() -> None:
         bootstrap=True,
         max_samples=3,
         max_features=None,
-        tao_n_runs=0,
         random_state=forest_seed,
     ).fit(X, y)
 
@@ -161,7 +156,6 @@ def test_regression_forest_preserves_multioutput_shape() -> None:
         n_estimators=2,
         bootstrap=False,
         max_features=None,
-        tao_n_runs=0,
         random_state=0,
     ).fit(X, y)
 
@@ -188,7 +182,7 @@ def test_float_max_features_fits(mf) -> None:
     X = rng.random((120, 20))
     y = (X[:, 0] > 0.5).astype(int)
     model = RandomSGForestClassifier(
-        n_estimators=3, max_features=mf, random_state=0, tao_n_runs=0
+        n_estimators=3, max_features=mf, random_state=0
     )
     model.fit(X, y)
     preds = model.predict(X)

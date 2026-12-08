@@ -34,7 +34,7 @@ def test_standalone_mae_fit_warns_when_cd_is_disabled(monkeypatch, criterion, fl
         monkeypatch.setenv("SGTLEARN_MAE_CD", flag)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        SGTRegressor(criterion=criterion, max_depth=1, tao_n_runs=0).fit(X, Y)
+        SGTRegressor(criterion=criterion, max_depth=1).fit(X, Y)
     assert [(item.category, str(item.message)) for item in caught] == [
         (UserWarning, MESSAGE)
     ]
@@ -45,9 +45,9 @@ def test_standalone_mae_fit_warns_when_cd_is_disabled(monkeypatch, criterion, fl
 def test_enabled_mae_cd_does_not_warn(monkeypatch, flag, forest):
     monkeypatch.setenv("SGTLEARN_MAE_CD", flag)
     model = (
-        RandomSGForestRegressor(n_estimators=3, n_jobs=2, criterion="mae", tao_n_runs=0)
+        RandomSGForestRegressor(n_estimators=3, n_jobs=2, criterion="mae")
         if forest
-        else SGTRegressor(criterion="mae", tao_n_runs=0)
+        else SGTRegressor(criterion="mae")
     )
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -58,10 +58,10 @@ def test_enabled_mae_cd_does_not_warn(monkeypatch, flag, forest):
 @pytest.mark.parametrize(
     "model",
     [
-        SGTClassifier(tao_n_runs=0),
-        SGTRegressor(tao_n_runs=0),
-        RandomSGForestClassifier(n_estimators=2, n_jobs=2, tao_n_runs=0),
-        RandomSGForestRegressor(n_estimators=2, n_jobs=2, tao_n_runs=0),
+        SGTClassifier(),
+        SGTRegressor(),
+        RandomSGForestClassifier(n_estimators=2, n_jobs=2),
+        RandomSGForestRegressor(n_estimators=2, n_jobs=2),
     ],
 )
 def test_other_objectives_do_not_emit_mae_warning(monkeypatch, model):
@@ -98,7 +98,6 @@ def test_forest_warns_once_including_parallel_workers(monkeypatch, n_jobs):
             n_jobs=n_jobs,
             max_depth=1,
             bootstrap=False,
-            tao_n_runs=0,
         ).fit(X, Y)
     assert len(forest.estimators_) == 3
     assert [(item.category, str(item.message)) for item in caught] == [

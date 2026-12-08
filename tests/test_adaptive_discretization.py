@@ -23,6 +23,7 @@ from sgtlearn import (
     export_graphviz,
     export_text,
     plot_tree,
+    tao,
 )
 
 ALL_ESTIMATORS = [
@@ -74,7 +75,6 @@ def _base_kwargs(estimator_cls: type, **overrides: Any) -> dict[str, Any]:
         "inner_min_samples_leaf": 5,
         "inner_min_impurity_decrease": 0.0,
         "inner_discretizer": "multivariate",
-        "tao_n_runs": 0,
         "random_state": 0,
     }
     if estimator_cls in FOREST_ESTIMATORS:
@@ -121,7 +121,7 @@ def test_invalid_inner_discretizer_refit_preserves_fitted_state(
     estimator_cls: type,
 ) -> None:
     X, y = _clf_data(n_samples=60, n_features=3)
-    kw: dict[str, Any] = {"tao_n_runs": 0, "random_state": 0}
+    kw: dict[str, Any] = {"random_state": 0}
     if estimator_cls in FOREST_ESTIMATORS:
         kw["n_estimators"] = 2
     model = estimator_cls(**kw).fit(X, y)
@@ -181,15 +181,15 @@ def test_native_constructor_forwarding(
 
 
 @pytest.mark.parametrize("criterion", ["gini", "entropy"])
-@pytest.mark.parametrize("num_partitions", [2, 3])
+@pytest.mark.parametrize("branching_factor", [2, 3])
 @pytest.mark.parametrize("estimator_cls", [SGTClassifier, RandomSGForestClassifier])
 def test_adaptive_classifier_criteria_and_arity(
-    criterion: str, num_partitions: int, estimator_cls: type
+    criterion: str, branching_factor: int, estimator_cls: type
 ) -> None:
     X, y = _clf_data(n_samples=180, n_features=4, n_classes=3, seed=1)
     est = estimator_cls(
         **_base_kwargs(
-            estimator_cls, criterion=criterion, num_partitions=num_partitions
+            estimator_cls, criterion=criterion, branching_factor=branching_factor
         )
     ).fit(X, y)
     proba = est.predict_proba(X)
@@ -201,17 +201,17 @@ def test_adaptive_classifier_criteria_and_arity(
 
 
 @pytest.mark.parametrize("criterion", ["squared_error", "absolute_error"])
-@pytest.mark.parametrize("num_partitions", [2, 3])
+@pytest.mark.parametrize("branching_factor", [2, 3])
 @pytest.mark.parametrize("estimator_cls", [SGTRegressor, RandomSGForestRegressor])
 def test_adaptive_regressor_criteria_and_arity(
-    criterion: str, num_partitions: int, estimator_cls: type
+    criterion: str, branching_factor: int, estimator_cls: type
 ) -> None:
     X, y = _reg_data(n_samples=180, n_features=4, seed=2)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         est = estimator_cls(
             **_base_kwargs(
-                estimator_cls, criterion=criterion, num_partitions=num_partitions
+                estimator_cls, criterion=criterion, branching_factor=branching_factor
             )
         ).fit(X, y)
     preds = est.predict(X)
@@ -296,7 +296,8 @@ def test_adaptive_with_pairwise_and_tao(estimator_cls: type) -> None:
     ).fit(X, y)
     assert est_pair.predict(X).shape == (len(X),)
 
-    est_tao = estimator_cls(**_base_kwargs(estimator_cls, tao_n_runs=1)).fit(X, y)
+    est_tao = estimator_cls(**_base_kwargs(estimator_cls)).fit(X, y)
+    tao.TAO_refine(est_tao, X, y, n_runs=1)
     assert est_tao.predict(X).shape == (len(X),)
     with pytest.raises(AttributeError):
         _ = est_tao.feature_importances_

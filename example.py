@@ -1,13 +1,14 @@
 import matplotlib.pyplot as plt
 from sklearn.model_selection import train_test_split
-from sgtlearn import SGTClassifier, plot_tree, make_plus
+
+from sgtlearn import SGTClassifier, make_plus, plot_tree
 
 # 3x3 "Plus Sign" dataset from the README: 
 X, y = make_plus(n_samples=1500, grid=3, margin=0.07, random_state=42)
 
 X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
-# num_partitions=2 -> binary outer branches; inner_max_depth=2 lets each node's
+# branching_factor=2 -> binary outer branches; inner_max_depth=2 lets each node's
 # shape function carve one feature into up to 4 bins
 model = SGTClassifier(
     max_depth=2,

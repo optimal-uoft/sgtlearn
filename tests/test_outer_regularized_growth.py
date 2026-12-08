@@ -32,7 +32,6 @@ def test_sample_mass_scales_gain_but_not_growth_cost(criterion, monkeypatch):
             min_impurity_decrease=1.5 * gain,
             inner_max_depth=1,
             inner_max_leaf_nodes=2,
-            tao_n_runs=0,
         )).fit(X, y, sample_weight=np.full(4, mass))
         assert model.tree_export()["num_nodes"] == expected_nodes
 
@@ -58,7 +57,6 @@ def test_leaf_budget_expands_larger_total_gain_instead_of_larger_local_gain(
         max_leaf_nodes=3,
         inner_max_depth=1,
         inner_max_leaf_nodes=2,
-        tao_n_runs=0,
     )).fit(X, y, sample_weight=weights)
     nodes = model.tree_export()["nodes"]
     assert nodes[0]["features"] == [0]
@@ -77,7 +75,6 @@ def test_unlimited_outer_growth_is_also_best_first(estimator):
         **algorithm_params(max_depth=2,
         inner_max_depth=1,
         inner_max_leaf_nodes=2,
-        tao_n_runs=0,
     )).fit(X, y)
     nodes = model.tree_export()["nodes"]
     # Children receive IDs when their parent is committed. The larger-gain
@@ -115,7 +112,6 @@ def test_outer_scores_average_outputs_and_preserve_uniform_output_replication(
             max_depth=1,
             inner_max_depth=1,
             min_impurity_decrease=0.75 * gain,
-            tao_n_runs=0,
         )).fit(X, targets, sample_weight=weights)
         tree = model.tree_export()
         assert tree["num_nodes"] == 1
@@ -125,7 +121,6 @@ def test_outer_scores_average_outputs_and_preserve_uniform_output_replication(
         max_depth=1,
         inner_max_depth=1,
         min_impurity_decrease=0.75 * gain,
-        tao_n_runs=0,
     )).fit(X, y, sample_weight=weights)
     assert single.tree_export()["num_nodes"] == 3
 
@@ -144,7 +139,6 @@ def test_pair_cost_is_constant_total_loss_and_charged_once(estimator, gamma):
             pairwise_penalty=gamma,
             inner_max_depth=2,
             inner_max_leaf_nodes=4,
-            tao_n_runs=0,
         )).fit(X, y, sample_weight=np.full(4, weight))
         assert (
             model.tree_export()["nodes"][0].get("routing_kind") == "pair"
@@ -165,7 +159,7 @@ def test_pair_cost_is_constant_total_loss_and_charged_once(estimator, gamma):
 )
 @pytest.mark.parametrize("value", [-1.0, np.nan, np.inf, -np.inf])
 def test_invalid_outer_cost_rejected(estimator, parameter, value):
-    kwargs = {parameter: value, "tao_n_runs": 0}
+    kwargs = {parameter: value}
     if estimator in (RandomSGForestClassifier, RandomSGForestRegressor):
         kwargs.update(n_estimators=1, n_jobs=1, bootstrap=False)
     model = estimator(**kwargs)
@@ -197,7 +191,6 @@ def test_forest_forwards_branching_penalty(estimator):
             branching_penalty=1.25,
             n_estimators=2,
             bootstrap=False,
-            tao_n_runs=0,
             max_depth=1,
             n_jobs=1,
         )
@@ -215,11 +208,10 @@ def test_branching_penalty_charges_only_extra_ternary_child(estimator):
     )
     X = np.array([[0.0], [0.0], [1.0], [1.0], [2.0], [2.0]])
     common = {
-        "num_partitions": 3,
+        "branching_factor": 3,
         "max_depth": 1,
         "inner_max_depth": 2,
         "inner_max_leaf_nodes": 3,
-        "tao_n_runs": 0,
     }
     binary = (
         estimator(**algorithm_params(**common, branching_penalty=0.0))
@@ -244,7 +236,7 @@ def _inner_default_root(**kw):
     y = 4.0 ** X[:, 0]
     est = SGTRegressor(
         **algorithm_params(
-            max_depth=1, num_partitions=12, tao_n_runs=0, random_state=0, **kw
+            max_depth=1, branching_factor=12, random_state=0, **kw
         )
     ).fit(X, y)
     tree = est.tree_export()

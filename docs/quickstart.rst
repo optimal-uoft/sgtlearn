@@ -21,9 +21,9 @@ Train and visualize an SGT classifier on the built-in "Plus Sign" dataset:
    plot_tree(model, X=X_train)
    plt.show()
 
-TAO and bivariate branching are off by default. Follow
-:doc:`tutorials/hyperparameter-tuning` to tune a model with Optuna and try
-these optional features.
+``fit()`` runs ShapeCART only and bivariate branching is off by default. Follow
+:doc:`tutorials/hyperparameter-tuning` to tune a model with Optuna and
+:doc:`api/tao` for explicit post-fit TAO refinement.
 
 Inner vs. outer depth
 ---------------------
@@ -31,7 +31,7 @@ Inner vs. outer depth
 By default, every SGT node's split is itself a small *inner* tree (the shape
 function) that carves one feature into bins; the *outer* tree routes samples
 through those bins.
-``num_partitions`` sets the outer branching factor (the :math:`K` in
+``branching_factor`` sets the outer branching factor (the :math:`K` in
 :math:`\mathrm{SGT}_K`; an individual split may produce fewer children), and
 ``inner_max_depth`` controls how rich each shape function may be:
 
@@ -85,36 +85,26 @@ Bootstrap-aggregate SGTs into a random forest:
 TAO refinement
 --------------
 
-TAO (Tree-Alternating Optimization) refines routing rules after ShapeCART
-training. It is disabled by default; use the separate refinement step when needed:
+TAO (Tree-Alternating Optimization) refines routing rules **after** ShapeCART
+fitting. ``fit()`` runs ShapeCART only; call :func:`~sgtlearn.tao.TAO_refine`
+explicitly to refine a fitted tree or forest in place:
 
 .. code-block:: python
 
-   # Default: ShapeCART only, with TAO disabled.
+   from sgtlearn import RandomSGForestClassifier, SGTClassifier, TAO_refine
+
+   # Fit ShapeCART tree or forest
    model = SGTClassifier(max_depth=4, random_state=42).fit(X_train, y_train)
-
-   # Explicit fit-time TAO remains available until the v1.0.0 API separation.
-   model = SGTClassifier(max_depth=4, tao_n_runs=1, random_state=42).fit(
-       X_train, y_train
-   )
-
-   # Forest: same params are forwarded to each base tree (TAO on bootstrap data)
    forest = RandomSGForestClassifier(
-       n_estimators=50, max_depth=4, tao_n_runs=10, random_state=42
+       n_estimators=50, max_depth=4, random_state=42, n_jobs=-1
    ).fit(X_train, y_train)
 
-You can also refine a fitted model in place with
-:func:`~sgtlearn.tao.TAO_refine` — useful for extra passes or refining a
-forest on the full training set:
+   # Explicitly refine in place after fit
+   TAO_refine(model, X_train, y_train, n_runs=10)
+   TAO_refine(forest, X_train, y_train, n_runs=10)
 
-.. code-block:: python
-
-   from sgtlearn import tao
-
-   tao.TAO_refine(model, X_train, y_train)  # single tree or forest
-
-See :doc:`api/tao` for ``tao_lambda``, post-hoc ``n_jobs``, and the full
-parameter reference.
+See :doc:`api/tao` for ``n_runs``, ``lambda_``, ``tao_pair_scale``, ``n_jobs``,
+and the full parameter reference.
 
 Categorical features
 --------------------

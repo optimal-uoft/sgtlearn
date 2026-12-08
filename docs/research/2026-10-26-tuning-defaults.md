@@ -2,6 +2,8 @@
 
 Date: 2026-10-26. Branch: `codex/feat-29-tuning-defaults`. Related ticket: [#29](https://github.com/optimal-uoft/sgtlearn/issues/29).
 
+> **v1.0.0 API note:** This historical report records the study as originally run in v0.4.0. In v1.0.0, `num_partitions` was renamed to `branching_factor` ([#94](https://github.com/optimal-uoft/sgtlearn/issues/94)) and TAO constructor parameters (`tao_n_runs`, `tao_lambda`, `tao_pair_scale`) were removed from estimators in favor of explicit post-fit `TAO_refine(model, X, y, ...)` ([#93](https://github.com/optimal-uoft/sgtlearn/issues/93)). Because the study evaluated TAO-refined configurations (`tao_n_runs >= 1`), its scores apply to TAO-refined models rather than unrefined ShapeCART defaults.
+
 **Decision:** use trial 381 as the shared classifier/regressor starting point, with production-default overrides `coordinate_descent_max_iters=10`, `num_partitions=2`, `pairwise_candidates=0`, and `tao_n_runs=0`. Bivariate splits and TAO remain opt-in; `0.5` is the study-recommended bivariate starting value. The expanded study completed 512 trials (325 distinct parameter dictionaries), with 36 validation fits per trial and no failed trials. The fixed selection rule chose the normalized compromise on the classification–regression Pareto front. Reserved tests show a regression improvement and a classification tradeoff for the measured configuration with pairs enabled and one TAO sweep; these scores do not measure the final binary, univariate, ShapeCART-only defaults.
 
 ## Study-selected configuration
