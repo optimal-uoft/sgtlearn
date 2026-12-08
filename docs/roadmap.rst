@@ -1,8 +1,7 @@
 Release Roadmap
 ===============
 
-Which features are implemented today and which are planned. Shape²CART,
-pair-aware TAO, and dedicated routing heatmaps are available since v0.3.0.
+Implemented and planned features across ``sgtlearn`` releases.
 
 v0.1.0
 ------
@@ -21,13 +20,14 @@ v0.2.0
 - ✅ Feature importances matching scikit-learn's API for SGTs and :math:`\mathrm{SGT}_K`
 - ✅ TAO refinement
 - ✅ Sklearn-style NaN support: split search uses finite values only, and each
-  univariate node learns which child receives missing values.
-- ✅ NaN routing at predict: if training saw missing at that split, follow the stored direction; otherwise route to the majority child.
+  univariate node learns which child receives missing values
+- ✅ NaN routing at predict: if training saw missing at that split, follow the
+  stored direction; otherwise route to the majority child
 
 v0.3.0
 ------
 
-- ✅ Multioutput support
+- ✅ Multi-output support
 - ✅ Opt-in :math:`\mathrm{Shape}^2\mathrm{CART}` for SGT classifiers and
   regressors, including continuous/categorical pairs, joint missing routing,
   and multiway outer branching (see :doc:`tutorials/bivariate-branching`)
@@ -37,9 +37,9 @@ v0.3.0
 - ✅ Shape²CART routing heatmap visualization (see
   `issue #28 <https://github.com/optimal-uoft/sgtlearn/issues/28>`_)
 
-The bivariate work is specified in `issue #42
-<https://github.com/optimal-uoft/sgtlearn/issues/42>`_ and tracked under the
-umbrella `issue #27 <https://github.com/optimal-uoft/sgtlearn/issues/27>`_.
+See the implementation specification in `issue #42
+<https://github.com/optimal-uoft/sgtlearn/issues/42>`_ and the umbrella
+`issue #27 <https://github.com/optimal-uoft/sgtlearn/issues/27>`_.
 
 v0.3.1
 ------
@@ -58,7 +58,7 @@ v0.4.0
 - ✅ Graphviz DOT export with node shape-function panels (:func:`~sgtlearn.export_graphviz`,
   see `issue #69 <https://github.com/optimal-uoft/sgtlearn/issues/69>`_)
 - ✅ Recommended scikit-learn and Optuna search spaces and regularized
-  estimator defaults. See :doc:`tutorials/hyperparameter-tuning`.
+  estimator defaults (see :doc:`tutorials/hyperparameter-tuning`)
 - ✅ Regression target standardization with predictions in the original units
 - ✅ :doc:`agents` and a published ``llms.txt``
 
@@ -69,7 +69,15 @@ v1.0.0
   `issue #93 <https://github.com/optimal-uoft/sgtlearn/issues/93>`_)
 - ✅ Rename ``num_partitions`` to ``branching_factor`` (see
   `issue #94 <https://github.com/optimal-uoft/sgtlearn/issues/94>`_)
-- ⬜ Cross-feature tree binning (similar to
-  `DPDT <https://github.com/KohlerHECTOR/DPDTreeEstimator>`_)
+- ✅ Cross-feature tree binning (``inner_discretizer="multivariate"`` default,
+  similar to `DPDT <https://github.com/KohlerHECTOR/DPDTreeEstimator>`_)
+- ✅ Anytime optimal SGTs via Literati (:class:`~sgtlearn.optimal.LiteratiClassifier`,
+  :class:`~sgtlearn.optimal.LiteratiRegressor`) with unified
+  :func:`~sgtlearn.plot_tree`, :func:`~sgtlearn.export_text`,
+  :func:`~sgtlearn.export_graphviz`, and ``sgtlearn.tune`` helpers
+
+Planned
+-------
+
 - ⬜ Boosting
-- ⬜ Default Optuna support
+- ⬜ Built-in Optuna runner / default Optuna support

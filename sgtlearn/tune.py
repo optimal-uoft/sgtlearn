@@ -1,4 +1,4 @@
-"""Search spaces for single trees and their forest base estimators.
+"""Search spaces for SGT, forest, and Literati estimators.
 
 Install ``sgtlearn[tune]`` for Optuna. This module does not import Optuna during
 ordinary estimator use. Users own the objective, data splits, and trial budget.
@@ -11,15 +11,35 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from optuna.trial import FixedTrial, Trial
 
-__all__ = ["suggest_params", "suggested_params"]
+__all__ = [
+    "suggest_literati_params",
+    "suggest_params",
+    "suggested_literati_params",
+    "suggested_params",
+]
 
 _MAX_DEPTH_GRID = [4, 6, 8, 10]
 _INNER_MAX_LEAF_NODES_GRID = [2, 4, 8, 16, 32, 64]
 _MIN_SAMPLES_LEAF_GRID = [1, 2, 4, 8, 16, 32]
 _MIN_IMPURITY_DECREASE_GRID = [0.0, 0.01, 0.1, 1.0, 10.0]
 _INNER_MIN_IMPURITY_DECREASE_GRID = [0.0, 0.001, 0.01, 0.1]
+_INNER_DISCRETIZER_GRID = ["multivariate", "univariate"]
 _PAIRWISE_CANDIDATES_GRID = [0.25, 0.5, 1.0, 2.0]
 _PENALTY_GRID = [0.0, 0.01, 0.1, 1.0]
+
+_LITERATI_MAX_DEPTH_GRID = [2, 3, 4, 5, 6]
+_LITERATI_MAX_ORDER_GRID = [2, 3]
+_LITERATI_PENALTY_GRID = [1e-5, 1e-4, 1e-3, 1e-2]
+_LITERATI_N_CANDIDATES_GRID: list[tuple[int, int]] = [
+    (4, 4),
+    (8, 4),
+    (8, 8),
+    (16, 8),
+    (16, 16),
+]
+_LITERATI_N_CANDIDATES_CHOICES: dict[str, tuple[int, int]] = {
+    f"{a}x{b}": (a, b) for a, b in _LITERATI_N_CANDIDATES_GRID
+}
 
 
 def suggested_params(
@@ -39,6 +59,7 @@ def suggested_params(
         "inner_min_samples_leaf": list(_MIN_SAMPLES_LEAF_GRID),
         "min_impurity_decrease": list(_MIN_IMPURITY_DECREASE_GRID),
         "inner_min_impurity_decrease": list(_INNER_MIN_IMPURITY_DECREASE_GRID),
+        "inner_discretizer": list(_INNER_DISCRETIZER_GRID),
     }
     if use_bivariate:
         params.update(
@@ -93,6 +114,9 @@ def suggest_params(
         "inner_min_impurity_decrease": trial.suggest_categorical(
             "inner_min_impurity_decrease", _INNER_MIN_IMPURITY_DECREASE_GRID
         ),
+        "inner_discretizer": trial.suggest_categorical(
+            "inner_discretizer", _INNER_DISCRETIZER_GRID
+        ),
     }
     if use_bivariate:
         params["pairwise_candidates"] = trial.suggest_categorical(
@@ -106,3 +130,68 @@ def suggest_params(
             "branching_penalty", _PENALTY_GRID
         )
     return params
+
+
+def suggested_literati_params() -> list[dict[str, list[Any]]]:
+    """Return a finite search space for Literati grid or randomized search.
+
+    Pass the list of dictionaries as ``GridSearchCV(param_grid=...)`` or
+    ``RandomizedSearchCV(param_distributions=...)``. Sub-grids are split by
+    ``lambda_`` so every configuration satisfies ``alpha_ <= lambda_``.
+    Resource and solver controls (``time_limit``, ``max_iter``, ``use_cache``,
+    ``memory_limit``, ``n_jobs``) are omitted. Optuna is not required here.
+    """
+    base: dict[str, list[Any]] = {
+        "max_depth": list(_LITERATI_MAX_DEPTH_GRID),
+        "max_order": list(_LITERATI_MAX_ORDER_GRID),
+        "n_candidates_list": list(_LITERATI_N_CANDIDATES_GRID),
+        "inner_discretizer": list(_INNER_DISCRETIZER_GRID),
+    }
+    return [
+        {
+            **base,
+            "lambda_": [lam],
+            "alpha_": [a for a in _LITERATI_PENALTY_GRID if a <= lam],
+        }
+        for lam in _LITERATI_PENALTY_GRID
+    ]
+
+
+def suggest_literati_params(trial: Trial | FixedTrial) -> dict[str, Any]:
+    """Return suggested keyword arguments for a Literati classifier or regressor.
+
+    Accepts an Optuna ``Trial`` or ``FixedTrial``. Reconstruct using
+    ``FixedTrial(best_trial.params)``. Enforces ``1e-5 <= alpha_ <= lambda_``
+    via a per-order ratio ``alpha_ratio_order_{2|3}`` and maps categorical
+    string keys to ``n_candidates_list`` tuples.
+    """
+    max_order = trial.suggest_int(
+        "max_order", _LITERATI_MAX_ORDER_GRID[0], _LITERATI_MAX_ORDER_GRID[-1]
+    )
+    lambda_ = trial.suggest_float(
+        "lambda_",
+        _LITERATI_PENALTY_GRID[0],
+        _LITERATI_PENALTY_GRID[-1],
+        log=True,
+    )
+    alpha_ratio = trial.suggest_float(
+        f"alpha_ratio_order_{max_order}", 1e-3, 1.0, log=True
+    )
+    alpha_ = max(_LITERATI_PENALTY_GRID[0], lambda_ * alpha_ratio)
+    n_candidates_key = trial.suggest_categorical(
+        "n_candidates_list", list(_LITERATI_N_CANDIDATES_CHOICES)
+    )
+    return {
+        "max_depth": trial.suggest_int(
+            "max_depth",
+            _LITERATI_MAX_DEPTH_GRID[0],
+            _LITERATI_MAX_DEPTH_GRID[-1],
+        ),
+        "max_order": max_order,
+        "lambda_": lambda_,
+        "alpha_": alpha_,
+        "n_candidates_list": _LITERATI_N_CANDIDATES_CHOICES[n_candidates_key],
+        "inner_discretizer": trial.suggest_categorical(
+            "inner_discretizer", _INNER_DISCRETIZER_GRID
+        ),
+    }

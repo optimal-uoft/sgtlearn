@@ -1,28 +1,18 @@
 # For AI coding agents
 
-`sgtlearn` fits Shape Generalized Trees (SGTs) with ShapeCART. Each internal
-node can learn a nonlinear, axis-aligned shape function over one feature or an
-opt-in pair of features. Plot these functions to interpret which inputs route
-to each child.
+`sgtlearn` fits Shape Generalized Trees (SGTs) with ShapeCART (`SGTClassifier`, `SGTRegressor`), random forests (`RandomSGForestClassifier`, `RandomSGForestRegressor`), and anytime optimal SGTs with Literati (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`). Each internal node applies a learnable, axis-aligned shape function over one feature (or an opt-in pair of features in ShapeCART).
 
-The recipe below runs on **sgtlearn 1.0.0**.
-It sets model options explicitly because defaults vary across versions.
-Install with `python -m pip install sgtlearn`. Wheels cover CPython 3.11–3.14
-on Linux, macOS, and Windows (x86-64 and Arm64), with no compiler needed.
-Install `pandas` for the DataFrame example.
+The recipes below target **sgtlearn 1.0.0**.
+Install with `python -m pip install sgtlearn` (wheels for CPython 3.11–3.14 on Linux, macOS, and Windows; no compiler needed). Install `python -m pip install "sgtlearn[tune]"` for Optuna and `pandas` for DataFrame inputs.
 
 ## Fit, compare, and inspect
-
-Use the synthetic Plus Sign dataset to compare shallow trees. Each SGT node
-can group disjoint intervals into the same branch, while each CART node makes
-one threshold split. Both searches use the same outer-depth range and folds.
 
 ```python
 import matplotlib.pyplot as plt
 import pandas as pd
 from sklearn.model_selection import GridSearchCV, train_test_split
 from sklearn.tree import DecisionTreeClassifier
-from sgtlearn import SGTClassifier, make_plus, plot_tree
+from sgtlearn import SGTClassifier, export_text, make_plus, plot_tree
 
 X, y = make_plus(n_samples=1500, grid=3, margin=0.07, random_state=42)
 X = pd.DataFrame(X, columns=["x0", "x1"])
@@ -30,91 +20,97 @@ X_train, X_test, y_train, y_test = train_test_split(
     X, y, test_size=0.25, stratify=y, random_state=42
 )
 sgt = SGTClassifier(
-    branching_factor=2, pairwise_candidates=0, random_state=42,
+    branching_factor=2,
+    inner_discretizer="multivariate",
+    pairwise_candidates=0,
+    random_state=42,
 )
 depths = [1, 2, 3]
 search = GridSearchCV(sgt, {"max_depth": depths, "inner_max_leaf_nodes": [2, 4]}, cv=3)
 model = search.fit(X_train, y_train).best_estimator_
-cart_search = GridSearchCV(
-    DecisionTreeClassifier(random_state=42), {"max_depth": depths}, cv=3
-)
-baseline = cart_search.fit(X_train, y_train).best_estimator_
 
-print("SGT accuracy", model.score(X_test, y_test))
-print("CART accuracy", baseline.score(X_test, y_test))
-print("Predictions", model.predict(X_test.iloc[:3]))
-tree = model.tree_export()
-print("Root routing", tree["nodes"][tree["root_index"]])
+baseline = GridSearchCV(
+    DecisionTreeClassifier(random_state=42), {"max_depth": depths}, cv=3
+).fit(X_train, y_train).best_estimator_
+
+print("SGT accuracy:", model.score(X_test, y_test))
+print("CART accuracy:", baseline.score(X_test, y_test))
+print(export_text(model, feature_names=X.columns.tolist()))
 plot_tree(model, X=X_train, feature_names=X.columns.tolist())
 plt.show()
 ```
 
-On this held-out split, the SGT scores **100.0%** and CART scores **87.7%**.
-These results illustrate the effect of richer splits on this synthetic dataset
-with a maximum outer depth of three.
+Estimators follow the scikit-learn API and work in `Pipeline`, `cross_val_score`, and CV search objects. Fit preprocessing inside each fold. Use `SGTRegressor` or `LiteratiRegressor` for regression.
 
-The estimators work with sklearn pipelines, `cross_val_score`, and search
-estimators. Fit preprocessing within each CV fold and evaluate the selected
-model on held-out data. For regression use `SGTRegressor` with a regression
-metric.
+## Optimal SGTs (Literati)
 
-Use the recommended search spaces from `sgtlearn.tune`.
-Pass `suggested_params()` directly to sklearn's `GridSearchCV`
-or `RandomizedSearchCV`. In an Optuna objective, pass
-`suggest_params(trial)` as estimator keyword arguments. Both helpers accept
-`use_bivariate=True` to include bivariate options. To apply TAO refinement,
-call `TAO_refine(model, X_train, y_train, ...)` explicitly after `fit()`. The
-[tuning tutorial](tutorials/hyperparameter-tuning.ipynb) shows both workflows.
-We suggest the Optuna workflow.
+When you need a shallow, globally optimized SGT with certified primal/dual bounds, use `sgtlearn.optimal`:
+
+```python
+from sgtlearn import export_text, plot_tree
+from sgtlearn.optimal import LiteratiClassifier
+
+opt = LiteratiClassifier(
+    max_depth=3,
+    lambda_=0.01,
+    max_order=2,
+    inner_discretizer="multivariate",
+    time_limit=10.0,
+    n_jobs=-1,
+).fit(X_train, y_train)
+
+print("Literati accuracy:", opt.score(X_test, y_test), "solved:", opt.is_solved())
+print(export_text(opt, feature_names=X.columns.tolist()))
+plot_tree(opt, X=X_train, feature_names=X.columns.tolist())
+```
+
+`LiteratiClassifier` and `LiteratiRegressor` require finite numeric `X` (no NaNs) and do not use `TAO_refine`.
+
+## Hyperparameter tuning
+
+Use `sgtlearn.tune` instead of hand-rolling search spaces:
+
+- **ShapeCART / RandomSGForest**: `suggested_params(use_bivariate=False)` returns sklearn grids for `GridSearchCV` / `RandomizedSearchCV`; `suggest_params(trial, use_bivariate=False)` returns kwargs for an Optuna `Trial` or `FixedTrial`. Both search `inner_discretizer` (`"multivariate"` / `"univariate"`), depth, leaf limits, and penalties.
+- **Literati**: `suggested_literati_params()` returns sklearn grids (split by `lambda_` so every combination satisfies `alpha_ <= lambda_`); `suggest_literati_params(trial)` samples kwargs for Optuna (enforcing `1e-5 <= alpha_ <= lambda_` via per-order `alpha_ratio_order_{2,3}`). Set resource limits (`time_limit`, `max_iter`, `memory_limit`, `n_jobs`) directly on the estimator.
+- **TAO refinement**: `fit()` runs ShapeCART only. Call `TAO_refine(model, X_train, y_train, n_runs=10)` explicitly after fitting.
+
+See the [hyperparameter tuning tutorial](tutorials/hyperparameter-tuning.ipynb) for worked sklearn and Optuna examples.
 
 ## Choose the smallest model that works
 
-| Step | Settings |
+| Model | Settings |
 | --- | --- |
-| Binary SGT | Start with `branching_factor=2` and `pairwise_candidates=0`. |
-| Binary SGT with TAO | Fit the tree, then call `TAO_refine(model, X_train, y_train, n_runs=10)` for up to ten refinement sweeps. |
-| Ternary SGT (SGT₃) | Try `branching_factor=3`, with and without post-fit `TAO_refine`. Use it when a third branch improves validation performance. |
-| Bivariate SGT (S²GT) | Try `pairwise_candidates=0.5` and `branching_factor=2`. Allow more runtime before adding post-fit `TAO_refine`. |
-| Bivariate ternary SGT (S²GT₃) | Combine the pair budget with `branching_factor=3`. Evaluate this last since it searches pairs and allows more branches. |
+| Binary SGT | Start with `SGTClassifier` / `SGTRegressor` (`branching_factor=2`, `inner_discretizer="multivariate"`, `pairwise_candidates=0`). Try `inner_discretizer="univariate"` if per-feature 1D binning generalizes better. |
+| Binary SGT + TAO | Fit the tree, then call `TAO_refine(model, X_train, y_train, n_runs=10)`. |
+| Ternary SGT (SGT₃) | Set `branching_factor=3` (optionally with `branching_penalty` and post-fit `TAO_refine`). |
+| Bivariate SGT (S²GT) | Set `pairwise_candidates=0.5` with `branching_factor=2` (and optionally `branching_factor=3` last). |
+| Optimal SGT (Literati) | Use `LiteratiClassifier` / `LiteratiRegressor` (`max_depth=2..6`, `lambda_`, `max_order`, `time_limit`) when global optimality or minimal tree size is the priority. |
+| Random SG Forest | Use `RandomSGForestClassifier` / `RandomSGForestRegressor` when predictive accuracy matters more than a single-tree explanation. |
 
-Use the same folds and metric at each step. Fit a shallow binary model first
-to measure runtime on your data. More rows, candidate features and pairs,
-deeper trees, TAO sweeps, and forest size increase the work. Time a
-representative fit before starting cross-validation on a large or wide dataset.
+Use the same CV folds and metric across candidates. Time one representative fit before launching a large search.
 
 ## Data and evaluation
 
-- Pass dense numeric arrays or DataFrames with the same column order at fit
-  and predict time. The native trainer uses float32 features. NaN features
-  have learned routing. Replace infinities and supply targets without missing
-  values. For an sklearn CART comparison, ensure its input is compatible too.
-- One-hot encode categoricals using vocabularies fitted on training data.
-  Pass each group of dummy columns to `fit` through
-  `feature_dict={"color": ["color_red", "color_blue"]}`. Keep the column names
-  and order for prediction. [Categorical and missing-value examples](tutorials/categorical-features.ipynb)
-- Set `random_state` on the estimator, data split, and randomized search.
-  Use class labels for classification and numeric targets for regression.
+- Pass dense numeric arrays or DataFrames with identical column order at fit and predict time.
+- ShapeCART casts features to `float32`, supports learned NaN routing, and rejects infinities and missing targets. Literati uses `float64` and requires finite `X` and `y`.
+- For categorical features in ShapeCART, one-hot encode using training-fold vocabularies and pass `feature_dict={"color": ["color_red", "color_blue"]}` to `fit()`. See [categorical features](tutorials/categorical-features.ipynb).
+- Fix `random_state` on estimators, splits, and randomized searches.
 
 ## Public API
 
-| Import from `sgtlearn` | Use |
+| Import | Purpose |
 | --- | --- |
-| `SGTClassifier`, `SGTRegressor` | Fit an individual classifier or regressor. |
-| `RandomSGForestClassifier`, `RandomSGForestRegressor` | Fit bootstrap ensembles of SGTs. |
-| `plot_tree` | Plot a fitted tree and its node shape functions. If possible, run a loop to really make sure the tree is legible to users. |
-| `export_text`, `export_graphviz` | Export routing rules or Graphviz DOT. Check for `export_graphviz` on older releases. |
-| `TAO_refine` / `tao.TAO_refine` | Refine a fitted tree or forest in place using the training data. |
-| `configure_feature_dict`, `ProcessedFeatures` | Resolve and reuse logical feature groups. |
-| `BaseShapeCART` | Shared estimator base. Instantiate a classifier or regressor. |
-| `make_plus` | Generate a synthetic classification dataset for shape splits. |
+| `sgtlearn.SGTClassifier`, `SGTRegressor` | ShapeCART classifier and regressor (`inner_discretizer="multivariate"` default, `inner_max_leaf_nodes=32`). |
+| `sgtlearn.RandomSGForestClassifier`, `RandomSGForestRegressor` | Bootstrap ensembles of SGTs. |
+| `sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor` | Anytime optimal SGTs with primal/dual bounds (`is_solved()`, `root_primal`, `root_dual`). |
+| `sgtlearn.TAO_refine` / `sgtlearn.tao.TAO_refine` | In-place post-fit TAO refinement for ShapeCART trees and forests. |
+| `sgtlearn.plot_tree` | Plot a fitted ShapeCART or Literati tree and its node shape functions. |
+| `sgtlearn.export_text`, `export_graphviz` | Export routing rules or Graphviz DOT for ShapeCART or Literati trees. |
+| `sgtlearn.tune.suggested_params`, `suggest_params` | Sklearn grids and Optuna suggestions for ShapeCART / forests. |
+| `sgtlearn.tune.suggested_literati_params`, `suggest_literati_params` | Sklearn grids and Optuna suggestions for Literati estimators. |
+| `sgtlearn.configure_feature_dict`, `ProcessedFeatures` | Resolve and reuse logical feature groups. |
+| `sgtlearn.make_plus` | Generate the synthetic Plus Sign classification dataset. |
 
-Confirm available options in the [API reference](api/index.rst) and match the
-docs to the installed version. For runnable repository examples see
-[`examples/`](https://github.com/optimal-uoft/sgtlearn/tree/main/examples) and
-[`example.py`](https://github.com/optimal-uoft/sgtlearn/blob/main/example.py).
-Use [the roadmap](roadmap.rst) to check which paper features are implemented.
-For background and citation see
-[Empowering Decision Trees via Shape Function Branching](https://arxiv.org/abs/2510.19040)
-and the [README BibTeX](https://github.com/optimal-uoft/sgtlearn#citation).
-For research on optimizing compact trees and simpler shape functions, see
-[Literati](https://arxiv.org/abs/2609.09299), a separate optimal SGT algorithm.
+Check exact signatures in the [API reference](api/index.rst) and runnable scripts in [`examples/`](https://github.com/optimal-uoft/sgtlearn/tree/main/examples) and [`example.py`](https://github.com/optimal-uoft/sgtlearn/blob/main/example.py).
+Implemented and planned features are tracked in [the roadmap](roadmap.rst).
+For background and citations, see [Empowering Decision Trees via Shape Function Branching](https://arxiv.org/abs/2510.19040) (NeurIPS 2025), [Literati](https://arxiv.org/abs/2609.09299) (built into `sgtlearn.optimal`), and the [README BibTeX](https://github.com/optimal-uoft/sgtlearn#citation).

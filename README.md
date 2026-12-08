@@ -2,17 +2,18 @@
 [![Total](https://img.shields.io/pepy/dt/sgtlearn)](https://pepy.tech/project/sgtlearn)
 ![sgt visualization](assets/SGT_Viz.png)
 
-`sgtlearn` is a Python package for learning [Shape Generalized Trees (SGTs)](https://neurips.cc/virtual/2025/loc/san-diego/poster/115950).
+`sgtlearn` is a Python package with a C++ backend for learning [Shape Generalized Trees (SGTs)](https://neurips.cc/virtual/2025/loc/san-diego/poster/115950) — decision trees where each internal node applies a learnable, axis-aligned shape function to one or two logical features.
 
-**Using a coding agent?** Point it at the [sgtlearn agent guide](docs/agents.md) or its [published version](https://sgtlearn.readthedocs.io/en/latest/agents.html) for fitting, tuning, and inspecting a model.
+**Using a coding agent?** Point it at [docs/agents.md](docs/agents.md) (or the [published guide](https://sgtlearn.readthedocs.io/en/latest/agents.html)).
 
-- 🌳 **Shape Generalized Trees (SGTs):** A class of decision trees where each node applies a learnable, axis-aligned shape function to one or two logical features for non-linear and interpretable splits.
-- 👁 **Interpretability:** Each node's shape function can be visualized directly.
-- ⚡ **ShapeCART Algorithm:** An efficient induction method for learning SGTs from data.
-- 🔀 **Extensions:**
-  - **Shape²GT (S²GT):** Bivariate shape functions for richer splits.
-  - **SGT<sub>K</sub>:** Multi-way branching generalization.
-  - **Shape²CART & ShapeCART<sub>K</sub>:** Algorithms for learning S²GTs and SGT<sub>K</sub>s.
+## What's Included in v1.0.0
+
+- **ShapeCART (`SGTClassifier`, `SGTRegressor`)**: Fast native induction with `inner_discretizer="multivariate"` (joint cross-feature binning, default 32 bins via `inner_max_leaf_nodes=32`), multi-way branching (`branching_factor`), opt-in bivariate splits (`pairwise_candidates`), multi-output targets, and learned missing-value routing.
+- **Random Forests (`RandomSGForestClassifier`, `RandomSGForestRegressor`)**: Parallel bootstrap ensembles of SGTs.
+- **Optimal SGTs (`sgtlearn.optimal`)**: `LiteratiClassifier` and `LiteratiRegressor` — anytime optimal shape-generalized trees with certified primal/dual bounds.
+- **Post-Fit Refinement (`TAO_refine`)**: Explicit Tree-Alternating Optimization for fitted ShapeCART trees and forests.
+- **Unified Inspection (`plot_tree`, `export_text`, `export_graphviz`)**: Visualize node shape functions and export rules or DOT graphs for both ShapeCART and Literati trees.
+- **Tuning Helpers (`sgtlearn.tune`)**: Recommended scikit-learn grids and Optuna search spaces for ShapeCART (`suggested_params`, `suggest_params`) and Literati (`suggested_literati_params`, `suggest_literati_params`).
 
 ## Installation
 
@@ -20,26 +21,52 @@
 pip install sgtlearn
 ```
 
-Wheels are published for CPython 3.11–3.14 on Linux, macOS, and Windows
-(x86_64 + arm64); no compiler is needed for a binary install. To build from
-source instead, see [Developer Setup](#developer-setup).
+Wheels are published for CPython 3.11–3.14 on Linux, macOS, and Windows (x86_64 and arm64); no compiler is needed. To include Optuna for hyperparameter tuning:
 
-For Optuna tuning, install `pip install 'sgtlearn[tune]'` and use
-`from sgtlearn.tune import suggest_params`. Calling `suggest_params(trial)`
-returns keyword arguments for `SGTClassifier` or `SGTRegressor`.
-Pass `use_bivariate=True` to `suggest_params` to include bivariate splits
-during tuning (default `False`).
-For sklearn searches, `from sgtlearn.tune import suggested_params` provides
-a list of parameter grids for `GridSearchCV` or `RandomizedSearchCV`, with the
-same optional `use_bivariate` flag. The binary (`branching_factor=2`) and
-ternary (`branching_factor=3`) grids are separate so only ternary trees search
-`branching_penalty`. Prefer randomized search for the full space, or narrow
-the candidate lists before running an exhaustive grid search. Both helpers omit
-constants and inactive parameters.
+```bash
+pip install "sgtlearn[tune]"
+```
+
+See the [hyperparameter tuning tutorial](docs/tutorials/hyperparameter-tuning.ipynb) and [tuning API reference](https://sgtlearn.readthedocs.io/en/latest/api/tune.html) for scikit-learn and Optuna search workflows. To build from source, see [Developer Setup](#developer-setup).
+
+## Quick Start
+
+### ShapeCART and TAO refinement
+
+```python
+import matplotlib.pyplot as plt
+from sklearn.model_selection import train_test_split
+from sgtlearn import SGTClassifier, TAO_refine, export_text, make_plus, plot_tree
+
+X, y = make_plus(n_samples=1500, grid=3, margin=0.07, random_state=42)
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
+
+model = SGTClassifier(max_depth=4, random_state=42).fit(X_train, y_train)
+print(export_text(model))
+
+# Optional post-fit TAO refinement (in place)
+TAO_refine(model, X_train, y_train, n_runs=10)
+
+plot_tree(model, X=X_train)
+plt.show()
+```
+
+### Optimal SGTs with Literati
+
+```python
+from sgtlearn import plot_tree
+from sgtlearn.optimal import LiteratiClassifier
+
+opt = LiteratiClassifier(max_depth=3, lambda_=0.01, time_limit=10.0).fit(X_train, y_train)
+print(f"test accuracy: {opt.score(X_test, y_test):.3f}, certified: {opt.is_solved()}")
+plot_tree(opt, X=X_train)
+```
+
+### Hyperparameter tuning
 
 ```python
 from sklearn.model_selection import RandomizedSearchCV
-from sgtlearn import SGTClassifier, TAO_refine
+from sgtlearn import SGTClassifier
 from sgtlearn.tune import suggested_params
 
 search = RandomizedSearchCV(
@@ -47,93 +74,25 @@ search = RandomizedSearchCV(
     suggested_params(use_bivariate=True),
     n_iter=30, cv=3, scoring="balanced_accuracy", random_state=42,
 )
-search.fit(X_train, y_train)
-model = search.best_estimator_
-# Optional post-fit TAO refinement:
-# TAO_refine(model, X_train, y_train, n_runs=10)
+model = search.fit(X_train, y_train).best_estimator_
 ```
 
-Follow the [tuning tutorial](docs/tutorials/hyperparameter-tuning.ipynb) to train
-a model, tune its parameters, and make predictions for classification or regression.
-
-The [12-dataset default-selection report](docs/research/2026-10-26-tuning-defaults.md)
-records the Pareto compromise, held-out results, and useful parameter ranges.
-That study evaluated TAO-refined configurations, so its reported scores apply
-to TAO-refined models rather than unrefined ShapeCART defaults.
-The common defaults use binary branching (`branching_factor=2`), outer depth 4,
-and regularization. Ordinary `fit()` runs ShapeCART only; apply TAO explicitly
-after fitting via `TAO_refine(model, X, y, ...)`. Bivariate splits are off by
-default; set `pairwise_candidates=0.5` for the study-recommended opt-in
-starting point.
-
-## Quick Start
-
-```python
-import matplotlib.pyplot as plt
-from sklearn.model_selection import train_test_split
-from sgtlearn import SGTClassifier, plot_tree, make_plus
-
-X, y = make_plus(n_samples=1500, grid=3, margin=0.07, random_state=42)
-
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-model = SGTClassifier(max_depth=4, random_state=42)
-model.fit(X_train, y_train)
-
-plot_tree(model, X=X_train)
-plt.show()
-```
-
-Read the full docs here: https://sgtlearn.readthedocs.io/en/latest/index.html 
-
-Outer growth now always selects the best available regularized split and
-strictly respects `max_leaf_nodes`, including multiway splits. Its impurity
-improvement uses total sample weight and the mean across target outputs.
-`min_impurity_decrease`, `branching_penalty` (new, default `0.0`), and
-`pairwise_penalty` subtract constant costs in these units; existing positive
-penalties may need retuning. Inner CART and TAO retain their separate settings.
-See [outer-growth semantics](docs/api/estimators.rst) for the scoring formula.
-
-Regressors now standardize each target using training-only, sample-weighted
-statistics. Predictions and exported leaf values remain in original units;
-regression impurities and penalties use standardized units. Supply original
-targets to later `TAO_refine` calls, which reuse the fitted transformation.
-
-For `SGTRegressor` and `RandomSGForestRegressor`, MAE (`criterion="absolute_error"`
-or `"mae"`) leaves coordinate descent disabled by default. Each top-level fit
-emits one `UserWarning`, including parallel forest fits. Set the environment
-variable `SGTLEARN_MAE_CD=1` before fitting to enable it and omit the warning.
-The native flag also accepts exactly `true`, `TRUE`, or `yes`; other values keep
-CD disabled. This does not change TAO settings or affect classification/MSE.
+Full documentation: https://sgtlearn.readthedocs.io/en/latest/
 
 ## v1.0.0 Migration Notes
 
 - **`num_partitions` renamed to `branching_factor`** ([#94](https://github.com/optimal-uoft/sgtlearn/issues/94)):
-  Pass `branching_factor=` instead of `num_partitions=` to `SGTClassifier`,
-  `SGTRegressor`, `RandomSGForestClassifier`, `RandomSGForestRegressor`, and
-  `sgtlearn.tune` helpers. (`tree_export()["num_partitions"]` is unchanged.)
+  Pass `branching_factor=` instead of `num_partitions=` to `SGTClassifier`, `SGTRegressor`, `RandomSGForestClassifier`, `RandomSGForestRegressor`, and `sgtlearn.tune` helpers. (`tree_export()["num_partitions"]` is unchanged.)
 - **TAO separated from estimator constructors** ([#93](https://github.com/optimal-uoft/sgtlearn/issues/93)):
-  `tao_n_runs`, `tao_lambda`, and `tao_pair_scale` were removed from tree and
-  forest constructors, and `use_tao` was removed from `suggest_params` /
-  `suggested_params`. `fit()` runs ShapeCART only (preserving impurity-based
-  `feature_importances_`). Call `TAO_refine` explicitly after fitting:
-
-  ```python
-  from sgtlearn import SGTClassifier, TAO_refine
-
-  model = SGTClassifier(max_depth=4, branching_factor=2, random_state=42).fit(X_train, y_train)
-  TAO_refine(model, X_train, y_train, n_runs=10, lambda_=1e-4, tao_pair_scale=2.0)
-  ```
+  `tao_n_runs`, `tao_lambda`, and `tao_pair_scale` were removed from tree and forest constructors, and `use_tao` was removed from `suggest_params` / `suggested_params`. `fit()` runs ShapeCART only (preserving impurity-based `feature_importances_`). Call `TAO_refine(model, X_train, y_train, ...)` explicitly after fitting.
+- **Multivariate inner discretizer default**:
+  ShapeCART and Literati default to `inner_discretizer="multivariate"` (with `inner_max_leaf_nodes=32` on ShapeCART). Pass `inner_discretizer="univariate"` for independent per-feature 1D inner trees.
 
 ## Developer Setup
 
-Use a **project-local virtual environment** (`.venv`) so Python, pytest, and
-scikit-learn stay isolated and reproducible. Pick one of the paths below
-(`uv` is recommended). All require **Python ≥ 3.11**.
+Use a project-local virtual environment (`.venv`) with **Python ≥ 3.11**.
 
 ### Path 1 — `uv` (recommended)
-
-`uv` provisions a hermetic CPython and resolves the dev extras in one step:
 
 ```bash
 uv sync --all-extras
@@ -149,8 +108,7 @@ pip install -U pip
 pip install -e ".[dev]"
 ```
 
-The editable install builds the C++ extensions via scikit-build-core and
-installs the `sgtlearn` package plus native modules into `.venv`.
+The editable install builds the C++ extensions via `scikit-build-core` and installs `sgtlearn` plus native modules into `.venv`.
 
 ### Path 3 — `pip` non-editable (into the active environment)
 
@@ -159,12 +117,7 @@ pip install .
 pip install ".[dev]"   # dev extras (pytest, ruff, black, mypy, ...) only if needed
 ```
 
-> **Anaconda users:** Do not bootstrap the venv from an Anaconda Python.
-> Anaconda ships a `libstdc++.so.6` that lags the symbol versions produced by
-> recent system compilers (gcc ≥ 13), so the install succeeds but
-> `import sgtlearn` fails with `ImportError: GLIBCXX_3.4.NN not found`. Use a
-> non-Anaconda Python — e.g. `uv venv --python 3.12 .venv` (downloads a
-> hermetic CPython), `pyenv`, or your distro's `python3`.
+> **Anaconda users:** Do not bootstrap `.venv` from Anaconda Python. Anaconda ships an older `libstdc++.so.6` that can fail at import time with `ImportError: GLIBCXX_3.4.NN not found` against recent compilers (gcc ≥ 13). Use `uv venv --python 3.12 .venv`, `pyenv`, or system `python3`.
 
 ## Build Workflow (scikit-build-core + CMake)
 
@@ -173,26 +126,15 @@ pip install ".[dev]"   # dev extras (pytest, ruff, black, mypy, ...) only if nee
 1. `pyproject.toml` selects `scikit_build_core.build` as the backend.
 2. CMake is configured from `cpp/CMakeLists.txt`.
 3. Each file in `cpp/bindings/*.cpp` becomes one pybind11 module target.
-4. After each module is built, `pybind11-stubgen` generates a matching `.pyi` (best effort; a missing or failing `pybind11-stubgen` does not break the build).
-5. Any generated `.pyi` is installed in the same location as the module `.so`.
+4. `pybind11-stubgen` generates a matching `.pyi` (best effort) installed alongside each `.so`.
 
-## C++ Folder Conventions
+### C++ Layout & CMake Targets
 
-- `cpp/src/`: C++ headers and implementation for the core library (the public include directory of `sgtlearn_core`).
-- `cpp/bindings/`: pybind11 binding entrypoints; one `.cpp` file maps to one Python extension module.
-- `cpp/tests/`: C++ unit tests consumed by the `cpp_tests` executable target.
+- `cpp/src/`: C++ core library (`sgtlearn_core` static library).
+- `cpp/bindings/`: pybind11 entrypoints (one `.cpp` per top-level Python extension module).
+- `cpp/tests/`: Catch2 unit tests (`cpp_tests` target), disabled by default in `pyproject.toml` (`-DSGTLEARN_BUILD_TESTS=OFF`).
 
-## CMake Targets
-
-- `sgtlearn_core` (static library): shared C++ logic used by Python modules and tests.
-- `<module_name>` (pybind11 module, one per file in `cpp/bindings/`): compiled extension modules installed as top-level modules next to the `sgtlearn` package.
-- `cpp_tests` (Catch2 executable): optional C++ test target, controlled by:
-  - `-DSGTLEARN_BUILD_TESTS=ON` (build C++ tests)
-  - `-DSGTLEARN_BUILD_TESTS=OFF` (default for `pip install`; the CMake option itself defaults to `ON`, but `pyproject.toml` overrides this so wheels don't ship test binaries)
-
-### Overriding CMake options from `pip`
-
-Example (build C++ tests for one install):
+To build C++ tests for one install:
 
 ```bash
 pip install . --config-settings=cmake.args="-DSGTLEARN_BUILD_TESTS=ON"
@@ -200,17 +142,17 @@ pip install . --config-settings=cmake.args="-DSGTLEARN_BUILD_TESTS=ON"
 
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE) for details.
 
 ## Contributing
 
-Contributions are welcome. Please feel free to submit a pull request.
+Contributions are welcome. Feel free to open an issue or pull request.
 
 ## Citation
 
 If you use this package in your research, please cite:
 
-```text
+```bibtex
 @article{upadhya2026empowering,
   title={Empowering Decision Trees via Shape Function Branching},
   author={Upadhya, Nakul and Cohen, Eldan},
@@ -221,4 +163,4 @@ If you use this package in your research, please cite:
 }
 ```
 
-Additionally, check out our other works on our [lab website](https://optimal.mie.utoronto.ca/).
+Check out our other works on our [lab website](https://optimal.mie.utoronto.ca/).

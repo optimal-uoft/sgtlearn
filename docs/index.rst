@@ -2,36 +2,39 @@ sgtlearn
 ========
 
 ``sgtlearn`` is a Python package for learning **Shape Generalized Trees (SGTs)** —
-a class of decision trees where each internal node applies a learnable,
-axis-aligned *shape function* to one or two logical features, producing
-non-linear yet interpretable splits.
+decision trees where each internal node applies a learnable, axis-aligned
+*shape function* to one or two logical features, producing non-linear yet
+interpretable splits.
 
 It implements the algorithms from the NeurIPS 2025 paper
 `Empowering Decision Trees via Shape Function Branching
 <https://neurips.cc/virtual/2025/loc/san-diego/poster/115950>`_, with a
-``scikit-learn``-compatible estimator API.
+``scikit-learn``-compatible estimator API backed by native C++/pybind11
+extensions.
 
 Highlights
 ----------
 
-- 🌳 **Shape Generalized Trees (SGTs):** each node applies a learnable,
-  axis-aligned shape function for non-linear, interpretable splits.
-- 👁 **Interpretability:** every node's shape function can be visualized directly
-  with :func:`~sgtlearn.plot_tree`.
-- ⚡ **ShapeCART algorithm:** an efficient native (C++/pybind11) induction method
-  for learning SGTs from data.
-- 🔀 **Extensions:** bivariate branching (:math:`\mathrm{S}^2\mathrm{GT}`),
-  multi-way branching (:math:`\mathrm{SGT}_K`), and bootstrap ensembling via
+- **ShapeCART induction:** fast native induction for :class:`~sgtlearn.SGTClassifier`
+  and :class:`~sgtlearn.SGTRegressor` with multivariate inner discretization by
+  default (``inner_discretizer="multivariate"``), multi-way branching
+  (``branching_factor``), and opt-in bivariate splits (:math:`\mathrm{S}^2\mathrm{GT}`).
+- **Literati optimal trees:** anytime AO* search with adaptive CART lookahead
+  in ``sgtlearn.optimal`` (:class:`~sgtlearn.optimal.LiteratiClassifier`,
+  :class:`~sgtlearn.optimal.LiteratiRegressor`).
+- **Explicit TAO refinement:** post-induction Tree-Alternating Optimization via
+  :func:`~sgtlearn.tao.TAO_refine` for single trees and forests.
+- **Ensembles & tuning:** bootstrap ensembles via
   :class:`~sgtlearn.RandomSGForestClassifier` /
-  :class:`~sgtlearn.RandomSGForestRegressor`.
+  :class:`~sgtlearn.RandomSGForestRegressor` and search spaces in
+  :doc:`api/tune`.
+- **Unified inspection:** visualize and export both ShapeCART and Literati trees
+  with :func:`~sgtlearn.plot_tree`, :func:`~sgtlearn.export_text`, and
+  :func:`~sgtlearn.export_graphviz`.
 
-.. note::
-
-   This codebase is an efficient, working implementation of the paper's
-   algorithms. See the :doc:`roadmap` for which features are implemented and
-   which are planned. The canonical research code lives at
-   `optimal-uoft/Empowering-DTs-via-Shape-Functions
-   <https://github.com/optimal-uoft/Empowering-DTs-via-Shape-Functions>`_.
+See :doc:`roadmap` for implemented and planned features, or the canonical
+research repository at `optimal-uoft/Empowering-DTs-via-Shape-Functions
+<https://github.com/optimal-uoft/Empowering-DTs-via-Shape-Functions>`_.
 
 .. toctree::
    :maxdepth: 2
@@ -55,6 +58,7 @@ Highlights
    tutorials/forests
    tutorials/regression
    tutorials/tao
+   tutorials/literati
    tutorials/hyperparameter-tuning
 
 .. toctree::

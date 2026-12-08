@@ -24,6 +24,14 @@ dependencies = [
 
 [project.optional-dependencies]
 tune = ["optuna>=4"]
+docs = [
+    "sphinx>=7.2",
+    "furo>=2024.1.29",
+    "myst-parser>=3",
+    "nbsphinx>=0.9",
+    "sphinx-copybutton>=0.5",
+    "ipython>=8",
+]
 dev = [
     "pytest>=7",
     "pandas",
@@ -70,11 +78,15 @@ module = [
   "ShapeGeneralizedTrees.*",
   "TreeAlternatingOptimization",
   "TreeAlternatingOptimization.*",
+  "_literati",
+  "_literati.*",
   "joblib",
   "joblib.*",
   "numpy",
   "numpy.*",
   "matplotlib",
   "matplotlib.*",
+  "optuna",
+  "optuna.*",
 ]
 ignore_missing_imports = true

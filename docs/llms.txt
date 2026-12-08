@@ -1,22 +1,27 @@
 # sgtlearn
 
-> Python estimators for Shape Generalized Trees and forests with a scikit-learn API.
+> Python estimators with a C++ backend for Shape Generalized Trees (ShapeCART), random forests (`RandomSGForest*`), anytime optimal SGTs (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`), explicit `TAO_refine`, and unified plotting/export (`plot_tree`, `export_text`, `export_graphviz`). Default inner discretization is `inner_discretizer="multivariate"` (`inner_max_leaf_nodes=32` on ShapeCART); `"univariate"` is also supported.
 
 ## Start here
 
-- [For AI coding agents](https://sgtlearn.readthedocs.io/en/latest/agents.html): Fit, tune, and inspect an SGT using supported APIs.
-- [Installation](https://sgtlearn.readthedocs.io/en/latest/installation.html): Install the package or build from source.
-- [Quick Start](https://sgtlearn.readthedocs.io/en/latest/quickstart.html): Train and plot a tree.
+- [For AI coding agents](https://sgtlearn.readthedocs.io/en/latest/agents.html): Fit, tune, compare, and inspect ShapeCART and Literati models.
+- [Installation](https://sgtlearn.readthedocs.io/en/latest/installation.html): Install wheels (`pip install sgtlearn`, `pip install "sgtlearn[tune]"`) or build from source.
+- [Quick Start](https://sgtlearn.readthedocs.io/en/latest/quickstart.html): ShapeCART, forests, Literati, TAO refinement, and tree inspection.
 
 ## Reference and tutorials
 
-- [API Reference](https://sgtlearn.readthedocs.io/en/latest/api/index.html): Estimators, TAO, plotting, exports, and datasets.
-- [Shape functions tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/shape-functions.html): See how SGT nodes learn and visualize nonlinear splits.
-- [Forests tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/forests.html): Compare a single tree, an SG forest, and a CART forest.
-- [Categorical features](https://sgtlearn.readthedocs.io/en/latest/tutorials/categorical-features.html): Group one-hot columns into logical features.
+- [API Reference](https://sgtlearn.readthedocs.io/en/latest/api/index.html): Estimators, ensembles, optimal trees (`sgtlearn.optimal`), TAO, tuning (`sgtlearn.tune`), plotting/export, and datasets.
+- [Optimal SGTs (Literati)](https://sgtlearn.readthedocs.io/en/latest/api/optimal.html): `LiteratiClassifier` and `LiteratiRegressor` parameters, bounds, and exports.
+- [Shape functions tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/shape-functions.html): Multivariate vs. univariate `inner_discretizer` and node shape visualizations.
+- [Bivariate branching tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/bivariate-branching.html): Shape²CART pairs, routing heatmaps, and pair-aware TAO.
+- [Forests tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/forests.html): Compare a single SGT, an SG forest, and a CART forest.
+- [Categorical features](https://sgtlearn.readthedocs.io/en/latest/tutorials/categorical-features.html): Group one-hot columns into logical features with `feature_dict`.
+- [TAO tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/tao.html): Explicit post-fit `TAO_refine` on trees and forests.
 - [Roadmap](https://sgtlearn.readthedocs.io/en/latest/roadmap.html): Implemented and planned features.
 
-## Recommended tuning spaces
+## Recommended tuning spaces (`sgtlearn.tune`)
 
-- [`sgtlearn.tune.suggested_params()`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html#1.-Parameter-grids-for-scikit-learn-searches): Pass the recommended binary and ternary grids to `GridSearchCV` or `RandomizedSearchCV`.
-- [`sgtlearn.tune.suggest_params(trial)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html#2.-Suggestions-for-an-Optuna-trial): Sample estimator parameters in an Optuna objective. Install `sgtlearn[tune]` to use Optuna.
+- [`suggested_params(use_bivariate=False)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Sklearn parameter grids for ShapeCART / forests (includes `inner_discretizer`).
+- [`suggest_params(trial, use_bivariate=False)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Optuna trial suggestions for ShapeCART / forests (requires `sgtlearn[tune]`).
+- [`suggested_literati_params()`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Sklearn parameter grids for `LiteratiClassifier` / `LiteratiRegressor` (includes `inner_discretizer`; omits resource limits).
+- [`suggest_literati_params(trial)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Optuna trial suggestions for Literati estimators (requires `sgtlearn[tune]`).

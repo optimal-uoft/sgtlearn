@@ -2,10 +2,11 @@
 
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
-from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+from sklearn.model_selection import GridSearchCV, ParameterGrid, RandomizedSearchCV
 
 from sgtlearn import (
     RandomSGForestClassifier,
@@ -13,7 +14,13 @@ from sgtlearn import (
     SGTClassifier,
     SGTRegressor,
 )
-from sgtlearn.tune import suggest_params, suggested_params
+from sgtlearn.optimal import LiteratiClassifier, LiteratiRegressor
+from sgtlearn.tune import (
+    suggest_literati_params,
+    suggest_params,
+    suggested_literati_params,
+    suggested_params,
+)
 
 
 @pytest.fixture
@@ -42,6 +49,7 @@ def test_regular_import_does_not_require_or_load_optuna():
             (
                 "import sys; import sgtlearn; import sgtlearn.tune; "
                 "sgtlearn.tune.suggested_params(); "
+                "sgtlearn.tune.suggested_literati_params(); "
                 "assert 'optuna' not in sys.modules"
             ),
         ],
@@ -60,6 +68,7 @@ def test_sklearn_search_fits_and_refits(randomized, regression, use_bivariate):
     assert ternary["branching_factor"] == [3]
     assert len(ternary["branching_penalty"]) > 1
     for grid in space:
+        assert grid["inner_discretizer"] == ["multivariate", "univariate"]
         assert "num_partitions" not in grid
         assert not any(key.startswith("tao_") for key in grid)
     X = np.arange(240.0).reshape(120, 2)
@@ -91,6 +100,7 @@ def test_suggestions_reconstruct_from_stored_trial_params(
     assert params == suggest_params(optuna.trial.FixedTrial(trial.params), **flags)
     assert set(params) == set(trial.params)
     assert params["branching_factor"] in (2, 3)
+    assert params["inner_discretizer"] in ("multivariate", "univariate")
     assert "num_partitions" not in params
     assert not any(key.startswith("tao_") for key in params)
     assert ("pairwise_candidates" in trial.params) == use_bivariate
@@ -147,3 +157,102 @@ def test_inactive_costs_are_not_suggested_for_binary_univariate_tree(optuna):
     assert "branching_penalty" not in trial.params
     assert "pairwise_penalty" not in trial.params
     assert params == suggest_params(optuna.trial.FixedTrial(trial.params))
+
+
+_LITERATI_RESOURCE_KEYS = {
+    "time_limit",
+    "max_iter",
+    "use_cache",
+    "memory_limit",
+    "n_jobs",
+}
+
+
+_LITERATI_PENALTY_VALUES = [1e-5, 1e-4, 1e-3, 1e-2]
+_LITERATI_N_CANDIDATES_TUPLES = [(4, 4), (8, 4), (8, 8), (16, 8), (16, 16)]
+
+
+@pytest.mark.parametrize("randomized", [False, True])
+@pytest.mark.parametrize("regression", [False, True])
+def test_literati_sklearn_search_fits_and_refits(randomized, regression):
+    space = suggested_literati_params()
+    assert len(space) == len(_LITERATI_PENALTY_VALUES)
+    for grid, lam in zip(space, _LITERATI_PENALTY_VALUES, strict=True):
+        assert grid["max_depth"] == [2, 3, 4, 5, 6]
+        assert grid["max_order"] == [2, 3]
+        assert grid["lambda_"] == [lam]
+        assert grid["alpha_"] == [a for a in _LITERATI_PENALTY_VALUES if a <= lam]
+        assert grid["n_candidates_list"] == _LITERATI_N_CANDIDATES_TUPLES
+        assert grid["inner_discretizer"] == ["multivariate", "univariate"]
+        assert _LITERATI_RESOURCE_KEYS.isdisjoint(grid)
+    for combo in ParameterGrid(space):
+        assert 1e-5 <= combo["alpha_"] <= combo["lambda_"] <= 1e-2
+    X = np.arange(80.0).reshape(40, 2)
+    y = np.sin(X[:, 0]) if regression else (X[:, 0] > 40).astype(int)
+    model_type = LiteratiRegressor if regression else LiteratiClassifier
+    model = model_type(time_limit=5.0, n_jobs=1)
+    if randomized:
+        search = RandomizedSearchCV(
+            model, space, n_iter=2, cv=2, random_state=42, error_score="raise"
+        )
+    else:
+        small_grids = [
+            {name: values[:1] for name, values in grid.items()} for grid in space[:2]
+        ]
+        search = GridSearchCV(model, small_grids, cv=2, error_score="raise")
+    search.fit(X, y)
+    assert np.isfinite(search.predict(X)).all()
+
+
+def test_literati_suggestions_reconstruct_and_emit_no_warnings(optuna):
+    study = optuna.create_study(sampler=optuna.samplers.TPESampler(seed=42))
+    seen_orders: set[int] = set()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        for i in range(16):
+            trial = study.ask()
+            params = suggest_literati_params(trial)
+            assert params == suggest_literati_params(
+                optuna.trial.FixedTrial(trial.params)
+            )
+            assert 2 <= params["max_depth"] <= 6
+            assert params["max_order"] in (2, 3)
+            assert 1e-5 <= params["lambda_"] <= 1e-2
+            assert 1e-5 <= params["alpha_"] <= params["lambda_"]
+            assert params["n_candidates_list"] in _LITERATI_N_CANDIDATES_TUPLES
+            assert isinstance(trial.params["n_candidates_list"], str)
+            assert params["inner_discretizer"] in ("multivariate", "univariate")
+            active_ratio = f"alpha_ratio_order_{params['max_order']}"
+            inactive_ratio = f"alpha_ratio_order_{5 - params['max_order']}"
+            assert active_ratio in trial.params
+            assert inactive_ratio not in trial.params
+            assert _LITERATI_RESOURCE_KEYS.isdisjoint(params)
+            seen_orders.add(params["max_order"])
+            study.tell(trial, float(i % 3))
+    assert seen_orders == {2, 3}
+
+
+@pytest.mark.parametrize("regression", [False, True])
+def test_literati_parameter_dict_fits_classifier_and_regressor(optuna, regression):
+    study = optuna.create_study(sampler=optuna.samplers.RandomSampler(seed=5))
+    params = suggest_literati_params(study.ask())
+    X = np.arange(80.0).reshape(40, 2)
+    y = np.sin(X[:, 0]) if regression else (X[:, 0] > 40).astype(int)
+    model_type = LiteratiRegressor if regression else LiteratiClassifier
+    model = model_type(**params, time_limit=5.0, n_jobs=1).fit(X, y)
+    prediction = model.predict(X)
+    assert prediction.shape == y.shape
+    assert np.isfinite(prediction).all()
+
+
+@pytest.mark.parametrize("max_order", [2, 3])
+def test_literati_per_order_alpha_ratio_sampling(optuna, max_order):
+    study = optuna.create_study()
+    study.enqueue_trial({"max_order": max_order})
+    trial = study.ask()
+    params = suggest_literati_params(trial)
+    assert params["max_order"] == max_order
+    assert f"alpha_ratio_order_{max_order}" in trial.params
+    assert f"alpha_ratio_order_{5 - max_order}" not in trial.params
+    assert 1e-5 <= params["alpha_"] <= params["lambda_"] <= 1e-2
+    assert params == suggest_literati_params(optuna.trial.FixedTrial(trial.params))

@@ -7,7 +7,7 @@ import sys
 from datetime import datetime
 
 # Make the package importable from source without building the C++ extension.
-sys.path.insert(0, os.path.abspath(".."))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 # Pull the version from the installed/importable package metadata.
 try:
@@ -15,7 +15,7 @@ try:
 
     release = _pkg_version("sgtlearn")
 except Exception:  # noqa: BLE001 - fall back to a hardcoded value off-RTD
-    release = "0.4.0"
+    release = "1.0.0"
 version = ".".join(release.split(".")[:2])
 
 # -- Project information -----------------------------------------------------
@@ -48,6 +48,7 @@ exclude_patterns = [
     "research",
     "specs",
     "superpowers",
+    ".claude",
 ]
 
 # Notebooks are pre-executed and committed with outputs; never execute them at
@@ -62,6 +63,7 @@ nbsphinx_execute = "never"
 autodoc_mock_imports = [
     "ShapeGeneralizedTrees",
     "TreeAlternatingOptimization",
+    "_literati",
 ]
 
 autosummary_generate = True
