@@ -89,9 +89,7 @@ class _BaseLiterati(BaseEstimator):
         ):
             raise ValueError("n_jobs must be None, -1, or a positive integer")
         if self.inner_discretizer not in ("multivariate", "univariate"):
-            raise ValueError(
-                "inner_discretizer must be 'multivariate' or 'univariate'"
-            )
+            raise ValueError("inner_discretizer must be 'multivariate' or 'univariate'")
 
     def _fit(self, X, y, *, regression):
         self._validate_search_params()

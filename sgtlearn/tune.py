@@ -42,9 +42,7 @@ _LITERATI_N_CANDIDATES_CHOICES: dict[str, tuple[int, int]] = {
 }
 
 
-def suggested_params(
-    *, use_bivariate: bool = False
-) -> list[dict[str, list[Any]]]:
+def suggested_params(*, use_bivariate: bool = False) -> list[dict[str, list[Any]]]:
     """Return a finite search space for sklearn grid or randomized search.
 
     Pass the list of dictionaries as ``GridSearchCV(param_grid=...)`` or

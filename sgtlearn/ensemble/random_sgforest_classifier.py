@@ -263,9 +263,7 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         else:
             chunks = [self.estimators_[i::n_jobs] for i in range(n_jobs)]
             results = Parallel(n_jobs=n_jobs, prefer="threads")(
-                delayed(_accumulate_proba_chunk)(
-                    chunk, X32, n_outputs, n_classes_list
-                )
+                delayed(_accumulate_proba_chunk)(chunk, X32, n_outputs, n_classes_list)
                 for chunk in chunks
             )
             accs, nonzero_trees, nonzero_rows = results[0]

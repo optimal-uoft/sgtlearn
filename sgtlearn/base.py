@@ -87,9 +87,7 @@ def _as_native_y(y: Any) -> np.ndarray:
     return native_y_array(as_native_float32(y, "y"), dtype=np.float32)
 
 
-def _validate_predict_X(
-    est: Any, X: Any, *, attributes: tuple[str, ...]
-) -> np.ndarray:
+def _validate_predict_X(est: Any, X: Any, *, attributes: tuple[str, ...]) -> np.ndarray:
     """Validate fitted state and ``X`` in a single ``float32`` C-order pass."""
     check_is_fitted(est, attributes=attributes)
     with np.errstate(over="ignore"):

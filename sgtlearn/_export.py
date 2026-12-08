@@ -606,7 +606,9 @@ def _pair_panel(
     if x_ext is None:  # widen category columns to fit their labels
         x_px = [max(w, _label_px(cell_label(v))) for w, v in zip(x_px, xs)]
 
-    inner = {int(node_entry["id"]): node_entry for node_entry in node["pair_inner_tree"]}
+    inner = {
+        int(node_entry["id"]): node_entry for node_entry in node["pair_inner_tree"]
+    }
     part = [
         [
             (
@@ -877,13 +879,9 @@ def _prepare_export(
         if not _is_classifier(estimator):
             names_per_output: list[Any] = []
         elif class_names in (None, False):
-            names_per_output = [
-                [str(c) for c in range(k)] for k in tree["num_classes"]
-            ]
+            names_per_output = [[str(c) for c in range(k)] for k in tree["num_classes"]]
         else:
-            names: Any = (
-                estimator.classes_ if class_names is True else class_names
-            )
+            names: Any = estimator.classes_ if class_names is True else class_names
             raw_per_output = [names] if tree["num_outputs"] == 1 else names
             names_per_output = [[str(c) for c in n] for n in raw_per_output]
     else:
@@ -894,9 +892,7 @@ def _prepare_export(
     return tree, feat_names, group_label, names_per_output
 
 
-def _format_regression_value(
-    value: Any, decimals: int, *, none_text: str = ""
-) -> str:
+def _format_regression_value(value: Any, decimals: int, *, none_text: str = "") -> str:
     if value is None:
         return none_text
     if isinstance(value, (list, tuple)):
@@ -1450,8 +1446,7 @@ def _compute_layout_leafcounter(
         x_right = 1.0 - min(0.20, max(0.12, 0.45 / n_leaves))
         span_x = x_right - x_left
         norm_x = {
-            nid: x_left + span_x * (x_int[nid] / (n_leaves - 1))
-            for nid in drawn_depths
+            nid: x_left + span_x * (x_int[nid] / (n_leaves - 1)) for nid in drawn_depths
         }
 
     if max_drawn_depth == 0:
@@ -1509,7 +1504,9 @@ def _draw_arrow_edge(
     return patch
 
 
-def _darken_for_text(color: Any, *, max_luminance: float = 0.34) -> tuple[float, float, float]:
+def _darken_for_text(
+    color: Any, *, max_luminance: float = 0.34
+) -> tuple[float, float, float]:
     """Darken light/pastel colors so leaf text stays crisp on white backgrounds."""
     from matplotlib.colors import to_rgb
 
@@ -2233,9 +2230,7 @@ def plot_tree(
     n_drawn_leaves = (
         sum(1 for nid in drawn_ids if _is_drawn_leaf(nodes_by_id[nid], max_depth)) or 1
     )
-    max_drawn_depth = max(
-        (nodes_by_id[nid]["depth"] for nid in drawn_ids), default=0
-    )
+    max_drawn_depth = max((nodes_by_id[nid]["depth"] for nid in drawn_ids), default=0)
 
     if ax is None:
         import matplotlib.pyplot as plt
