@@ -16,6 +16,7 @@
 
 #include "Criterion.h"
 #include "Discretizers/pair/PairRegressionDiscretizer.h"
+#include "Discretizers/adaptive/AdaptiveCartDiscretizer.h"
 #include "Discretizers/factories/DiscretizerFactories.h"
 #include "Discretizers/univariate/NumericFallbackDiscretizer.h"
 #include "Discretizers/RegressionDiscretizer.h"
@@ -28,6 +29,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -129,11 +131,11 @@ RegressionShapeGeneralizedTree::RegressionShapeGeneralizedTree(
     TreeBuildingParams outerParams, TreeBuildingParams innerParams,
     CoordinateDescentParams cdParams, uint64_t random_state,
     FeatureBaggingPickFn featureBagging, size_t pairwiseCandidates,
-    double pairwisePenalty)
+    double pairwisePenalty, InnerDiscretizerKind innerDiscretizerKind)
     : ShapeGeneralizedTree(criterion, numPartitions, std::move(outerParams),
                            std::move(innerParams), cdParams, random_state,
                            std::move(featureBagging), pairwiseCandidates,
-                           pairwisePenalty) {
+                           pairwisePenalty, innerDiscretizerKind) {
   if (criterion != LearningCriterion::SquaredError &&
       criterion != LearningCriterion::AbsoluteError)
     throw std::invalid_argument(
@@ -290,16 +292,48 @@ void RegressionShapeGeneralizedTree::fit(
                 state.nestedLeafStats.clear();
             };
 
+        std::unordered_map<
+            size_t, std::shared_ptr<InnerDiscretizer<std::vector<double>>>>
+            adaptiveDiscs;
+        if (innerDiscretizerKind_ == InnerDiscretizerKind::Adaptive) {
+          for (auto &entry : buildAdaptiveDiscretizers(
+                   criterion_, Xsub, ysub, wsub, features_, featureSubset,
+                   innerParams_)) {
+            adaptiveDiscs.emplace(entry.logicalFeature,
+                                  std::move(entry.discretizer));
+          }
+        }
+        const bool adaptiveHasAny = !adaptiveDiscs.empty();
+
         for (size_t fi = 0; fi < featureSubset.size(); ++fi) {
           const size_t logicalIdx = featureSubset[fi];
           const FeatureInfo &feature = features_[logicalIdx];
 
-          std::shared_ptr<RegressionDiscretizer> disc = makeRegressionDiscretizer(criterion_, feature);
-          trainRegressionDiscretizer(
-              *disc, feature, Xsub, ysub, innerParams_.minLeafSize,
-              innerParams_.minGainSplit, innerParams_.maxDepth,
-              innerParams_.maxLeafNodes, wsub);
-          if (!disc->isTrained())
+          bool usedAdaptiveFallback = false;
+          std::shared_ptr<InnerDiscretizer<std::vector<double>>> disc;
+          if (feature.type == FeatureType::Continuous &&
+              innerDiscretizerKind_ == InnerDiscretizerKind::Adaptive) {
+            auto it = adaptiveDiscs.find(logicalIdx);
+            if (it != adaptiveDiscs.end()) {
+              disc = it->second;
+            } else if (!adaptiveHasAny) {
+              disc = makeNumericFallbackDiscretizer(
+                  criterion_, Xsub, feature.indices(0), ysub, wsub,
+                  outerParams_.minLeafSize);
+              usedAdaptiveFallback = true;
+            } else {
+              continue;
+            }
+          } else {
+            std::shared_ptr<RegressionDiscretizer> uniDisc =
+                makeRegressionDiscretizer(criterion_, feature);
+            trainRegressionDiscretizer(
+                *uniDisc, feature, Xsub, ysub, innerParams_.minLeafSize,
+                innerParams_.minGainSplit, innerParams_.maxDepth,
+                innerParams_.maxLeafNodes, wsub);
+            disc = std::move(uniDisc);
+          }
+          if (!disc || !disc->isTrained())
             continue;
 
           auto featureSearch =
@@ -318,10 +352,11 @@ void RegressionShapeGeneralizedTree::fit(
           std::shared_ptr<InnerDiscretizer<std::vector<double>>> proxyDisc = disc;
           const bool numericMissing = feature.type == FeatureType::Continuous &&
               !Xsub.row(feature.indices(0)).is_finite();
-          if (!featureBest.rootFeasible ||
-              (feature.type == FeatureType::Continuous &&
-               (innerParams_.minLeafSize > outerParams_.minLeafSize ||
-                numericMissing))) {
+          if (!usedAdaptiveFallback &&
+              (!featureBest.rootFeasible ||
+               (feature.type == FeatureType::Continuous &&
+                (innerParams_.minLeafSize > outerParams_.minLeafSize ||
+                 numericMissing)))) {
             // A finite inner optimum under an equal or looser minimum is also
             // outer-optimal when outer-feasible: it minimizes over a superset.
             // Otherwise retain an independent stump with faithful routing.

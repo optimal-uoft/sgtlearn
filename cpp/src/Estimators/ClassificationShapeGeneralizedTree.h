@@ -83,7 +83,9 @@ public:
       TreeBuildingParams innerParams = {},
       CoordinateDescentParams cdParams = {}, uint64_t random_state = 42,
       FeatureBaggingPickFn featureBagging = {}, size_t pairwiseCandidates = 0,
-      double pairwisePenalty = 0.0);
+      double pairwisePenalty = 0.0,
+      InnerDiscretizerKind innerDiscretizerKind =
+          InnerDiscretizerKind::Univariate);
 
   /** Convenience overload: single-output / shared class count ``{numClasses}``. */
   ClassificationShapeGeneralizedTree(
@@ -92,11 +94,14 @@ public:
       TreeBuildingParams innerParams = {},
       CoordinateDescentParams cdParams = {}, uint64_t random_state = 42,
       FeatureBaggingPickFn featureBagging = {}, size_t pairwiseCandidates = 0,
-      double pairwisePenalty = 0.0)
+      double pairwisePenalty = 0.0,
+      InnerDiscretizerKind innerDiscretizerKind =
+          InnerDiscretizerKind::Univariate)
       : ClassificationShapeGeneralizedTree(
             criterion, std::vector<size_t>{numClasses}, numPartitions,
             outerParams, innerParams, cdParams, random_state,
-            std::move(featureBagging), pairwiseCandidates, pairwisePenalty) {}
+            std::move(featureBagging), pairwiseCandidates, pairwisePenalty,
+            innerDiscretizerKind) {}
 
   ~ClassificationShapeGeneralizedTree() = default;
 

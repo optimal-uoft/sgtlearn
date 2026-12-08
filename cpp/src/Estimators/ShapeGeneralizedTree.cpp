@@ -43,7 +43,7 @@ ShapeGeneralizedTree::ShapeGeneralizedTree(
     TreeBuildingParams outerParams, TreeBuildingParams innerParams,
     CoordinateDescentParams cdParams, uint64_t random_state,
     FeatureBaggingPickFn featureBagging, size_t pairwiseCandidates,
-    double pairwisePenalty)
+    double pairwisePenalty, InnerDiscretizerKind innerDiscretizerKind)
     : criterion_(criterion), numPartitions_(numPartitions),
       outerParams_(std::move(outerParams)),
       innerParams_(std::move(innerParams)), cdParams_(cdParams),
@@ -52,7 +52,9 @@ ShapeGeneralizedTree::ShapeGeneralizedTree(
                           ? std::move(featureBagging)
                           : FeatureBaggingPickFn(pickAllFeatureIndices)),
       pairwiseCandidates_(pairwiseCandidates),
-      pairwisePenalty_(pairwisePenalty), outerTreeBuilder_(outerParams_) {
+      pairwisePenalty_(pairwisePenalty),
+      innerDiscretizerKind_(innerDiscretizerKind),
+      outerTreeBuilder_(outerParams_) {
   if (numPartitions_ < 2)
     throw std::invalid_argument(
         "ShapeGeneralizedTree: numPartitions must be >= 2");

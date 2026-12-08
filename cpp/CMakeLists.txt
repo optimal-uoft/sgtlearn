@@ -60,8 +60,10 @@ add_library(sgtlearn_core STATIC
         src/Discretizers/factories/DiscretizerFactories.h
         src/Discretizers/factories/DiscretizerFactories.cpp
         src/Discretizers/univariate/UnivariateDiscretizer.h
+        src/Discretizers/univariate/ThresholdUnivariateDiscretizer.h
         src/Discretizers/univariate/NumericFallbackDiscretizer.cpp
         src/Discretizers/univariate/UnivariateDiscretizer.tpp
+        src/Discretizers/adaptive/AdaptiveCartDiscretizer.h
         src/Discretizers/ClassificationDiscretizer.h
         src/Discretizers/RegressionDiscretizer.h
         src/Domain/CategoricalSplitCandidate.h
@@ -219,6 +221,7 @@ if (SGTLEARN_BUILD_TESTS)
             tests/test_branch_assignment.cpp
             tests/test_shape_assignment_search.cpp
             tests/test_tao_objective.cpp
+            tests/test_adaptive_discretizer.cpp
     )
 
     target_link_libraries(cpp_tests PRIVATE

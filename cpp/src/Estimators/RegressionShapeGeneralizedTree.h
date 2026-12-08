@@ -85,7 +85,9 @@ public:
       TreeBuildingParams innerParams = {},
       CoordinateDescentParams cdParams = {}, uint64_t random_state = 42,
       FeatureBaggingPickFn featureBagging = {}, size_t pairwiseCandidates = 0,
-      double pairwisePenalty = 0.0);
+      double pairwisePenalty = 0.0,
+      InnerDiscretizerKind innerDiscretizerKind =
+          InnerDiscretizerKind::Univariate);
 
   ~RegressionShapeGeneralizedTree() = default;
 
