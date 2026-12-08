@@ -616,9 +616,11 @@ public:
 
 private:
     static inline void cpu_relax() noexcept {
-#if defined(__aarch64__) || defined(__arm64__)
+#if defined(_MSC_VER)
+        YieldProcessor();
+#elif defined(__aarch64__) || defined(__arm64__)
         asm volatile("yield" ::: "memory");
-#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__)
+#elif defined(__x86_64__) || defined(__i386__)
         __builtin_ia32_pause();
 #else
         std::this_thread::yield();
@@ -3155,7 +3157,7 @@ private:
                         const std::uint32_t bin = column[id] > t0 ? 1U : 0U;
                         bins[i] = bin;
                         const double val = targets[id];
-                        if (__builtin_expect((b0 == 0 && !bin) || (b1 == 0 && bin), 0)) {
+                        if ((b0 == 0 && !bin) || (b1 == 0 && bin)) [[unlikely]] {
                             if (!bin) origin0 = val;
                             else origin1 = val;
                         }
@@ -3595,7 +3597,7 @@ private:
                     const std::uint8_t g = split_col[id] <= threshold;
                     sd[id] = g;
                     const double val = targets[id];
-                    if (__builtin_expect((n_left == 0 && g) || (n_right == 0 && !g), 0)) {
+                    if ((n_left == 0 && g) || (n_right == 0 && !g)) [[unlikely]] {
                         if (g) l_origin = val;
                         else r_origin = val;
                     }
