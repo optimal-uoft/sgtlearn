@@ -54,6 +54,9 @@ public:
   size_t numPartitions() const { return numPartitions_; }
   const TreeBuildingParams &outerParams() const { return outerParams_; }
   const TreeBuildingParams &innerParams() const { return innerParams_; }
+  InnerDiscretizerKind innerDiscretizerKind() const {
+    return innerDiscretizerKind_;
+  }
 
   /**
    * Compile the cache-compact flat inference plan from ``nodes_`` and
@@ -99,12 +102,14 @@ protected:
     float threshold = 0.0f;
   };
 
-  ShapeGeneralizedTree(LearningCriterion criterion, size_t numPartitions,
-                       TreeBuildingParams outerParams,
-                       TreeBuildingParams innerParams,
-                       CoordinateDescentParams cdParams, uint64_t random_state,
-                       FeatureBaggingPickFn featureBagging,
-                       size_t pairwiseCandidates, double pairwisePenalty);
+  ShapeGeneralizedTree(
+      LearningCriterion criterion, size_t numPartitions,
+      TreeBuildingParams outerParams, TreeBuildingParams innerParams,
+      CoordinateDescentParams cdParams, uint64_t random_state,
+      FeatureBaggingPickFn featureBagging, size_t pairwiseCandidates,
+      double pairwisePenalty,
+      InnerDiscretizerKind innerDiscretizerKind =
+          InnerDiscretizerKind::Multivariate);
 
   /** Commit an accepted outer split and push its child nodes onto ``nodes_``. */
   void commitSplitAndPushChildren(ShapeFunctionNode &parent,
@@ -261,6 +266,7 @@ protected:
   FeatureBaggingPickFn featureBagging_;
   size_t pairwiseCandidates_ = 0;
   double pairwisePenalty_ = 0.0;
+  InnerDiscretizerKind innerDiscretizerKind_ = InnerDiscretizerKind::Multivariate;
   std::vector<FeatureInfo> features_;
   OuterTreeBuilder outerTreeBuilder_;
   size_t nOutputs_ = 1;

@@ -82,10 +82,12 @@ public:
   RegressionShapeGeneralizedTree(
       LearningCriterion criterion, size_t numPartitions,
       TreeBuildingParams outerParams = {},
-      TreeBuildingParams innerParams = {},
+      TreeBuildingParams innerParams = {1, 1e-7, 0, 32, 0.0},
       CoordinateDescentParams cdParams = {}, uint64_t random_state = 42,
       FeatureBaggingPickFn featureBagging = {}, size_t pairwiseCandidates = 0,
-      double pairwisePenalty = 0.0);
+      double pairwisePenalty = 0.0,
+      InnerDiscretizerKind innerDiscretizerKind =
+          InnerDiscretizerKind::Multivariate);
 
   ~RegressionShapeGeneralizedTree() = default;
 

@@ -39,7 +39,8 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
                        size_t coordinate_descent_patience,
                        uint64_t random_state,
                        py::object max_features, size_t pairwise_candidates,
-                       double pairwise_penalty, double branching_penalty) {
+                       double pairwise_penalty, double branching_penalty,
+                       std::string inner_discretizer) {
              return ClassificationShapeGeneralizedTreePy(
                  std::move(criterion), std::move(num_classes), num_partitions,
                  outer_min_leaf_size, outer_min_gain_split, outer_max_depth,
@@ -48,7 +49,8 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
                  coordinate_descent_max_iters, coordinate_descent_patience,
                  random_state,
                  std::move(max_features), pairwise_candidates,
-                 pairwise_penalty, branching_penalty);
+                 pairwise_penalty, branching_penalty,
+                 std::move(inner_discretizer));
            }),
            py::arg("criterion") = "gini", py::arg("num_classes"),
            py::arg("num_partitions") = 2,
@@ -59,14 +61,15 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            py::arg("inner_min_leaf_size") = 1,
            py::arg("inner_min_gain_split") = 1e-7,
            py::arg("inner_max_depth") = 0,
-           py::arg("inner_max_leaf_nodes") = 0,
+           py::arg("inner_max_leaf_nodes") = 32,
            py::arg("coordinate_descent_max_iters") = 10,
            py::arg("coordinate_descent_patience") = 5,
            py::arg("random_state") = 42,
            py::arg("max_features") = py::none(),
            py::arg("pairwise_candidates") = 0,
            py::arg("pairwise_penalty") = 0.0,
-           py::arg("branching_penalty") = 0.0)
+           py::arg("branching_penalty") = 0.0,
+           py::arg("inner_discretizer") = "multivariate")
       .def("fit", &ClassificationShapeGeneralizedTreePy::fit, py::arg("X"),
            py::arg("y"), py::arg("sample_weight") = py::none(),
            py::arg("features"),
@@ -119,7 +122,8 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
                        size_t coordinate_descent_patience,
                        uint64_t random_state,
                        py::object max_features, size_t pairwise_candidates,
-                       double pairwise_penalty, double branching_penalty) {
+                       double pairwise_penalty, double branching_penalty,
+                       std::string inner_discretizer) {
              return RegressionShapeGeneralizedTreePy(
                  std::move(criterion), num_partitions, outer_min_leaf_size,
                  outer_min_gain_split, outer_max_depth, outer_max_leaf_nodes,
@@ -127,7 +131,8 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
                  inner_max_leaf_nodes, coordinate_descent_max_iters,
                  coordinate_descent_patience,
                  random_state, std::move(max_features), pairwise_candidates,
-                 pairwise_penalty, branching_penalty);
+                 pairwise_penalty, branching_penalty,
+                 std::move(inner_discretizer));
            }),
            py::arg("criterion") = "squared_error",
            py::arg("num_partitions") = 2, py::arg("outer_min_leaf_size") = 1,
@@ -135,13 +140,14 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            py::arg("outer_max_leaf_nodes") = 0,
            py::arg("inner_min_leaf_size") = 1,
            py::arg("inner_min_gain_split") = 1e-7, py::arg("inner_max_depth") = 0,
-           py::arg("inner_max_leaf_nodes") = 0,
+           py::arg("inner_max_leaf_nodes") = 32,
            py::arg("coordinate_descent_max_iters") = 10,
            py::arg("coordinate_descent_patience") = 5,
            py::arg("random_state") = 42, py::arg("max_features") = py::none(),
            py::arg("pairwise_candidates") = 0,
            py::arg("pairwise_penalty") = 0.0,
            py::arg("branching_penalty") = 0.0,
+           py::arg("inner_discretizer") = "multivariate",
            R"(Regression tree. For each branch count, ``squared_error`` seeds bins with
 weighted k-means over bin means, starts from the inner tree's root split instead
 when that is no worse, and refines with coordinate descent, keeping the best

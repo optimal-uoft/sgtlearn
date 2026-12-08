@@ -14,6 +14,7 @@
 
 #include "Criterion.h"
 #include "Discretizers/ClassificationDiscretizer.h"
+#include "Discretizers/adaptive/AdaptiveCartDiscretizer.h"
 #include "Discretizers/categorical/CategoricalClassificationDiscretizer.h"
 #include "Discretizers/pair/PairClassificationDiscretizer.h"
 #include "Discretizers/factories/DiscretizerFactories.h"
@@ -28,6 +29,7 @@
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 ClassificationShapeGeneralizedTree::ClassificationShapeGeneralizedTree(
@@ -35,11 +37,12 @@ ClassificationShapeGeneralizedTree::ClassificationShapeGeneralizedTree(
     size_t numPartitions, TreeBuildingParams outerParams,
     TreeBuildingParams innerParams, CoordinateDescentParams cdParams,
     uint64_t random_state, FeatureBaggingPickFn featureBagging,
-    size_t pairwiseCandidates, double pairwisePenalty)
+    size_t pairwiseCandidates, double pairwisePenalty,
+    InnerDiscretizerKind innerDiscretizerKind)
     : ShapeGeneralizedTree(criterion, numPartitions, std::move(outerParams),
                            std::move(innerParams), cdParams, random_state,
                            std::move(featureBagging), pairwiseCandidates,
-                           pairwisePenalty),
+                           pairwisePenalty, innerDiscretizerKind),
       numClasses_(std::move(numClasses)) {
   if (criterion != LearningCriterion::Entropy &&
       criterion != LearningCriterion::Gini)
@@ -166,16 +169,48 @@ void ClassificationShapeGeneralizedTree::fit(
               state.nestedLeafStats = leafStats;
             };
 
+        std::unordered_map<
+            size_t, std::shared_ptr<InnerDiscretizer<std::vector<double>>>>
+            adaptiveDiscs;
+        if (innerDiscretizerKind_ == InnerDiscretizerKind::Multivariate) {
+          for (auto &entry : buildAdaptiveDiscretizers(
+                   criterion_, Xsub, ysub, wsub, features_, featureSubset,
+                   innerParams_, classesPerOutput_)) {
+            adaptiveDiscs.emplace(entry.logicalFeature,
+                                  std::move(entry.discretizer));
+          }
+        }
+        const bool adaptiveHasAny = !adaptiveDiscs.empty();
+
         for (size_t fi = 0; fi < featureSubset.size(); ++fi) {
           const size_t logicalIdx = featureSubset[fi];
           const FeatureInfo &feature = features_[logicalIdx];
 
-          std::shared_ptr<ClassificationDiscretizer> disc = makeClassificationDiscretizer(criterion_, feature);
-          trainClassificationDiscretizer(
-              *disc, feature, Xsub, ysub, classesPerOutput_,
-              innerParams_.minLeafSize, innerParams_.minGainSplit,
-              innerParams_.maxDepth, innerParams_.maxLeafNodes, wsub);
-          if (!disc->isTrained())
+          bool usedAdaptiveFallback = false;
+          std::shared_ptr<InnerDiscretizer<std::vector<double>>> disc;
+          if (feature.type == FeatureType::Continuous &&
+              innerDiscretizerKind_ == InnerDiscretizerKind::Multivariate) {
+            auto it = adaptiveDiscs.find(logicalIdx);
+            if (it != adaptiveDiscs.end()) {
+              disc = it->second;
+            } else if (!adaptiveHasAny) {
+              disc = makeNumericFallbackDiscretizer(
+                  criterion_, Xsub, feature.indices(0), ysub, wsub,
+                  outerParams_.minLeafSize, classesPerOutput_);
+              usedAdaptiveFallback = true;
+            } else {
+              continue;
+            }
+          } else {
+            std::shared_ptr<ClassificationDiscretizer> uniDisc =
+                makeClassificationDiscretizer(criterion_, feature);
+            trainClassificationDiscretizer(
+                *uniDisc, feature, Xsub, ysub, classesPerOutput_,
+                innerParams_.minLeafSize, innerParams_.minGainSplit,
+                innerParams_.maxDepth, innerParams_.maxLeafNodes, wsub);
+            disc = std::move(uniDisc);
+          }
+          if (!disc || !disc->isTrained())
             continue; // An all-missing numeric feature has no finite inner tree.
           auto featureSearch =
               searchShapeBranchAssignmentFromDiscretizer(
@@ -188,10 +223,11 @@ void ClassificationShapeGeneralizedTree::fit(
           std::shared_ptr<InnerDiscretizer<std::vector<double>>> proxyDisc = disc;
           const bool numericMissing = feature.type == FeatureType::Continuous &&
               !Xsub.row(feature.indices(0)).is_finite();
-          if (!featureBest.rootFeasible ||
-              (feature.type == FeatureType::Continuous &&
-               (innerParams_.minLeafSize > outerParams_.minLeafSize ||
-                numericMissing))) {
+          if (!usedAdaptiveFallback &&
+              (!featureBest.rootFeasible ||
+               (feature.type == FeatureType::Continuous &&
+                (innerParams_.minLeafSize > outerParams_.minLeafSize ||
+                 numericMissing)))) {
             // A finite inner optimum under an equal or looser minimum is also
             // outer-optimal when outer-feasible: it minimizes over a superset.
             // Otherwise retain an independent stump with faithful routing.

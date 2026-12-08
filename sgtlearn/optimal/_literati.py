@@ -22,6 +22,7 @@ class _BaseLiterati(BaseEstimator):
         use_cache=True,
         memory_limit=-1.0,
         n_jobs=-1,
+        inner_discretizer="multivariate",
     ):
         self.max_depth = max_depth
         self.lambda_ = lambda_
@@ -33,6 +34,7 @@ class _BaseLiterati(BaseEstimator):
         self.use_cache = use_cache
         self.memory_limit = memory_limit
         self.n_jobs = n_jobs
+        self.inner_discretizer = inner_discretizer
 
     def _candidate_counts(self):
         values = self.n_candidates_list
@@ -86,6 +88,10 @@ class _BaseLiterati(BaseEstimator):
             or self.n_jobs == 0
         ):
             raise ValueError("n_jobs must be None, -1, or a positive integer")
+        if self.inner_discretizer not in ("multivariate", "univariate"):
+            raise ValueError(
+                "inner_discretizer must be 'multivariate' or 'univariate'"
+            )
 
     def _fit(self, X, y, *, regression):
         self._validate_search_params()
@@ -122,6 +128,7 @@ class _BaseLiterati(BaseEstimator):
             memory_bytes,
             list(feature_names),
             1 if self.n_jobs is None else int(self.n_jobs),
+            self.inner_discretizer == "univariate",
         )
         self.n_samples_ = n_samples
         if not regression:
@@ -193,6 +200,8 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
     `time_limit` is the search time in seconds. `max_iter=-1` removes the
     expansion limit. `memory_limit` is peak RSS in MiB and is disabled for
     nonpositive values. `n_jobs=-1` uses all available threads.
+    `inner_discretizer` selects `"multivariate"` (joint best-first CART across
+    features, default) or `"univariate"` (independent per-feature 1D CART).
     `history_` records iteration, lower bound, incumbent objective and
     elapsed search time. Bounds apply to the adaptive candidate space.
     """

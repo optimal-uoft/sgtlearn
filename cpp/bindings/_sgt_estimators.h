@@ -177,6 +177,18 @@ inline LearningCriterion parseRegressionCriterion(const std::string &raw) {
       raw + "'");
 }
 
+inline InnerDiscretizerKind
+parseInnerDiscretizerKind(const std::string &raw) {
+  const std::string s = normalizeCriterion(raw);
+  if (s == "univariate")
+    return InnerDiscretizerKind::Univariate;
+  if (s == "multivariate")
+    return InnerDiscretizerKind::Multivariate;
+  throw std::invalid_argument(
+      "inner_discretizer must be 'univariate' or 'multivariate'; got '" + raw +
+      "'");
+}
+
 inline FeatureBaggingPickFn parseMaxFeaturesPy(py::handle mf_h) {
   py::object mf = py::reinterpret_borrow<py::object>(mf_h);
   if (mf.is_none())
@@ -390,9 +402,12 @@ public:
       size_t coordinateDescentMaxIters, size_t coordinateDescentPatience,
       uint64_t random_state,
       py::object max_features = py::none(), size_t pairwiseCandidates = 0,
-      double pairwisePenalty = 0.0, double branchingPenalty = 0.0) {
+      double pairwisePenalty = 0.0, double branchingPenalty = 0.0,
+      std::string innerDiscretizer = "multivariate") {
     criterionStr_ = criterion;
     const LearningCriterion crit = parseClassificationCriterion(criterion);
+    const InnerDiscretizerKind discKind =
+        parseInnerDiscretizerKind(innerDiscretizer);
     const TreeBuildingParams outer{outerMinLeafSize, outerMinGainSplit,
                                    outerMaxDepth, outerMaxLeafNodes, branchingPenalty};
     const TreeBuildingParams inner{innerMinLeafSize, innerMinGainSplit,
@@ -403,7 +418,7 @@ public:
     impl_ = std::make_unique<ClassificationShapeGeneralizedTree>(
         crit, parseNumClassesPy(numClasses), numPartitions, outer, inner, cd,
         random_state, parseMaxFeaturesPy(max_features), pairwiseCandidates,
-        pairwisePenalty);
+        pairwisePenalty, discKind);
   }
 
   void fit(const py::array &X, const py::array &y,
@@ -574,9 +589,13 @@ public:
       size_t innerMaxLeafNodes, size_t coordinateDescentMaxIters,
       size_t coordinateDescentPatience,
       uint64_t random_state, py::object max_features = py::none(),
-      size_t pairwiseCandidates = 0, double pairwisePenalty = 0.0, double branchingPenalty = 0.0) {
+      size_t pairwiseCandidates = 0, double pairwisePenalty = 0.0,
+      double branchingPenalty = 0.0,
+      std::string innerDiscretizer = "multivariate") {
     criterionStr_ = criterion;
     const LearningCriterion crit = parseRegressionCriterion(criterion);
+    const InnerDiscretizerKind discKind =
+        parseInnerDiscretizerKind(innerDiscretizer);
     const TreeBuildingParams outer{outerMinLeafSize, outerMinGainSplit,
                                    outerMaxDepth, outerMaxLeafNodes, branchingPenalty};
     const TreeBuildingParams inner{innerMinLeafSize, innerMinGainSplit,
@@ -586,7 +605,8 @@ public:
     cd.patience = coordinateDescentPatience;
     impl_ = std::make_unique<RegressionShapeGeneralizedTree>(
         crit, numPartitions, outer, inner, cd, random_state,
-        parseMaxFeaturesPy(max_features), pairwiseCandidates, pairwisePenalty);
+        parseMaxFeaturesPy(max_features), pairwiseCandidates, pairwisePenalty,
+        discKind);
   }
 
   void fit(const py::array &X, const py::array &y,

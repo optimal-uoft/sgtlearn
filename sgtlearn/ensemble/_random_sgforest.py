@@ -6,7 +6,7 @@ import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from numbers import Integral
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from joblib import Parallel, delayed, effective_n_jobs
@@ -20,6 +20,7 @@ from sgtlearn.base import (
     _configure_processed_features,
     _restore_on_error,
     _suppress_mae_cd_warning,
+    _validate_inner_discretizer,
     _validate_int,
     _validate_predict_X,
     _warn_if_mae_cd_disabled,
@@ -91,6 +92,7 @@ _TREE_PARAM_NAMES = (
     "inner_max_leaf_nodes",
     "inner_min_samples_leaf",
     "inner_min_impurity_decrease",
+    "inner_discretizer",
     "coordinate_descent_max_iters",
     "coordinate_descent_patience",
     "max_features",
@@ -122,9 +124,10 @@ class RandomSGForest(BaseEstimator, ABC):
         min_samples_leaf: int = 4,
         min_impurity_decrease: float = 1.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 4,
+        inner_max_leaf_nodes: int = 32,
         inner_min_samples_leaf: int = 13,
         inner_min_impurity_decrease: float = 0.01,
+        inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
         max_features: float | str | None = None,
@@ -151,6 +154,7 @@ class RandomSGForest(BaseEstimator, ABC):
         self.inner_max_leaf_nodes = inner_max_leaf_nodes
         self.inner_min_samples_leaf = inner_min_samples_leaf
         self.inner_min_impurity_decrease = inner_min_impurity_decrease
+        self.inner_discretizer = inner_discretizer
         self.coordinate_descent_max_iters = coordinate_descent_max_iters
         self.coordinate_descent_patience = coordinate_descent_patience
         self.max_features = max_features
@@ -216,6 +220,7 @@ class RandomSGForest(BaseEstimator, ABC):
             The fitted forest.
         """
         _validate_int("n_estimators", self.n_estimators, 1)
+        _validate_inner_discretizer(self.inner_discretizer)
         if not self.bootstrap and self.max_samples is not None:
             raise ValueError("max_samples can only be set when bootstrap=True.")
 

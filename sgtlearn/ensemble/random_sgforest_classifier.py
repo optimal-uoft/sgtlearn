@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -71,7 +71,7 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         see :class:`sgtlearn.SGTClassifier`
         Outer-tree stopping criteria forwarded to each base estimator.
     inner_max_depth, inner_max_leaf_nodes, inner_min_samples_leaf, \
-    inner_min_impurity_decrease : see :class:`sgtlearn.SGTClassifier`
+    inner_min_impurity_decrease, inner_discretizer : see :class:`sgtlearn.SGTClassifier`
         Inner-tree (shape function) controls forwarded to each base estimator.
     coordinate_descent_max_iters, coordinate_descent_patience : \
         see :class:`sgtlearn.SGTClassifier`
@@ -185,9 +185,10 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         min_samples_leaf: int = 4,
         min_impurity_decrease: float = 1.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 4,
+        inner_max_leaf_nodes: int = 32,
         inner_min_samples_leaf: int = 13,
         inner_min_impurity_decrease: float = 0.01,
+        inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
         max_features: float | str | None = "sqrt",
@@ -217,6 +218,7 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
             inner_max_leaf_nodes=inner_max_leaf_nodes,
             inner_min_samples_leaf=inner_min_samples_leaf,
             inner_min_impurity_decrease=inner_min_impurity_decrease,
+            inner_discretizer=inner_discretizer,
             coordinate_descent_max_iters=coordinate_descent_max_iters,
             coordinate_descent_patience=coordinate_descent_patience,
             max_features=max_features,
