@@ -8,9 +8,10 @@ interpretable splits.
 
 It implements the algorithms from the NeurIPS 2025 paper
 `Empowering Decision Trees via Shape Function Branching
-<https://neurips.cc/virtual/2025/loc/san-diego/poster/115950>`_, with a
-``scikit-learn``-compatible estimator API backed by native C++/pybind11
-extensions.
+<https://neurips.cc/virtual/2025/loc/san-diego/poster/115950>`_ and the
+NeurIPS 2026 paper `Literati: Towards Anytime Optimal Shape Generalized Trees
+via AO* <https://arxiv.org/abs/2609.09299>`_, with a ``scikit-learn``-compatible
+estimator API backed by native C++/pybind11 extensions.
 
 Highlights
 ----------
@@ -42,6 +43,7 @@ research repository at `optimal-uoft/Empowering-DTs-via-Shape-Functions
 
    installation
    quickstart
+   algorithms
    agents
 
 .. toctree::
