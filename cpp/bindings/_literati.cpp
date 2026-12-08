@@ -804,7 +804,8 @@ public:
              int max_depth, double lambda, double alpha, int max_order,
              const std::vector<int>& candidate_counts, double time_limit_seconds, bool use_cache,
              int max_iter, bool terminated_by_memory, std::int64_t memory_byte_limit,
-             const std::vector<std::string>& feature_names, int n_jobs) {
+             const std::vector<std::string>& feature_names, int n_jobs,
+             bool univariate_discretizer = false) {
         const auto fit_started = std::chrono::steady_clock::now();
         const auto x_info = X.request();
         const auto y_info = y.request();
@@ -857,6 +858,7 @@ public:
         alpha_ = alpha;
         time_limit_seconds_ = time_limit_seconds;
         use_cache_ = use_cache;
+        univariate_discretizer_ = univariate_discretizer;
         max_depth_ = max_depth;
         candidate_counts_ = candidate_counts;
         max_order_ = max_order;
@@ -2917,8 +2919,165 @@ private:
             return {};
         }
         if (local_orders_out) *local_orders_out = local_orders;
+        if (univariate_discretizer_) {
+            return cart_candidates_univariate(root_view, candidate_count, poll_search, aborted,
+                                              local_orders, retain_local_orders);
+        }
         return cart_candidates_arena(root_view, candidate_count, poll_search, aborted,
                                      known_root_split, local_orders, retain_local_orders);
+    }
+
+    // Per-feature 1D best-first CART candidate generation reusing sweep_any + build_contexts.
+    // Each feature's lo[f] is already sorted, so splitting [begin, end) at mid requires zero copies.
+    std::vector<std::shared_ptr<const FeatureContext>> cart_candidates_univariate(
+        std::shared_ptr<const std::vector<std::int32_t>> root_view,
+        int candidate_count, bool poll_search, bool* aborted,
+        std::shared_ptr<const FeatureOrders> local_orders,
+        bool retain_local_orders) {
+        const auto& root = *root_view;
+        const std::size_t n = root.size();
+        const std::size_t F = n_features_;
+        if (n < 2 || F == 0) return {};
+
+        std::vector<int> root_counts;
+        std::int64_t root_sq = 0;
+        double root_impurity = 0.0;
+        std::pair<long double, long double> root_reg{0.0L, 0.0L};
+        if (regression_) {
+            const double* targets = targets_.data();
+            const long double origin = targets[root[0]];
+            long double total = 0.0L;
+            bool varying = false;
+            for (std::size_t i = 1; i < n; ++i) {
+                const double val = targets[root[i]];
+                varying |= (val != origin);
+                total += val - origin;
+            }
+            if (!varying) return {};
+            root_reg = {origin, total};
+        } else {
+            fill_counts(root.data(), n, root_counts);
+            for (int c : root_counts) root_sq += static_cast<std::int64_t>(c) * c;
+            if (root_sq == static_cast<std::int64_t>(n) * static_cast<std::int64_t>(n)) return {};
+            root_impurity = 1.0 - static_cast<double>(root_sq)
+                / (static_cast<double>(n) * static_cast<double>(n));
+        }
+
+        const FeatureOrders& lo = *local_orders;
+        const double root_size = static_cast<double>(n);
+        struct Interval {
+            std::uint32_t begin = 0, end = 0;
+            Split best;
+        };
+        auto worse = [](const Interval& a, const Interval& b) {
+            if (a.best.improvement != b.best.improvement)
+                return a.best.improvement < b.best.improvement;
+            return a.best.threshold > b.best.threshold;
+        };
+
+        std::atomic<bool> cancelled{false};
+        std::vector<std::vector<Split>> per_feature(F);
+        auto run_feature = [&](std::size_t f) {
+            if (cancelled.load(std::memory_order_relaxed)) return;
+            const auto& ord_vec = lo[f];
+            if (ord_vec.size() < 2) return;
+            const std::int32_t* ord = ord_vec.data();
+            const double* col = col_ptr(f);
+            if (col[ord[n - 1]] <= col[ord[0]] + kFeatureThreshold) return;
+
+            auto check_stop = [this, poll_search, &cancelled]() -> bool {
+                if (cancelled.load(std::memory_order_relaxed)) return true;
+                if (poll_search && (deadline_expired() || memory_limit_exceeded())) {
+                    cancelled.store(true, std::memory_order_relaxed);
+                    return true;
+                }
+                return false;
+            };
+            thread_local std::vector<int> tl_counts, tl_left, tl_right;
+            if (!regression_ && n_classes_ > 2) {
+                tl_left.resize(n_classes_);
+                tl_right.resize(n_classes_);
+            }
+            auto sweep_interval = [&](std::uint32_t begin, std::uint32_t end,
+                                      bool is_root, Split& out) -> bool {
+                const std::size_t len = end - begin;
+                if (len < 2) return true;
+                const std::int32_t* ptr = ord + begin;
+                if (col[ptr[len - 1]] <= col[ptr[0]] + kFeatureThreshold) return true;
+                if (regression_) {
+                    return sweep_any(ptr, len, f, len, root_size, tl_counts, 0, 0.0,
+                                     tl_left, tl_right, out, check_stop,
+                                     is_root ? &root_reg : nullptr);
+                }
+                const std::vector<int>* pc = &root_counts;
+                std::int64_t sq = root_sq;
+                double imp = root_impurity;
+                if (!is_root) {
+                    fill_counts(ptr, len, tl_counts);
+                    sq = 0;
+                    for (int c : tl_counts) sq += static_cast<std::int64_t>(c) * c;
+                    if (sq == static_cast<std::int64_t>(len) * static_cast<std::int64_t>(len))
+                        return true;
+                    imp = 1.0 - static_cast<double>(sq)
+                        / (static_cast<double>(len) * static_cast<double>(len));
+                    pc = &tl_counts;
+                }
+                return sweep_any(ptr, len, f, len, root_size, *pc, sq, imp,
+                                 tl_left, tl_right, out, check_stop);
+            };
+
+            Split first;
+            if (!sweep_interval(0, static_cast<std::uint32_t>(n), true, first)) return;
+            if (!split_admitted(first)) return;
+
+            std::vector<Interval> pending;
+            pending.reserve(static_cast<std::size_t>(candidate_count) + 1);
+            pending.push_back({0, static_cast<std::uint32_t>(n), first});
+            auto& out = per_feature[f];
+            out.reserve(static_cast<std::size_t>(candidate_count));
+            int leaves = 1;
+            while (!pending.empty() && leaves < candidate_count + 1) {
+                if (check_stop()) return;
+                std::pop_heap(pending.begin(), pending.end(), worse);
+                const Interval node = pending.back();
+                pending.pop_back();
+                out.push_back(node.best);
+                if (++leaves == candidate_count + 1) break;
+
+                const auto it = std::upper_bound(
+                    ord + node.begin, ord + node.end, node.best.threshold,
+                    [col](double t, std::int32_t id) { return t < col[id]; });
+                const auto mid = static_cast<std::uint32_t>(it - ord);
+                if (mid > node.begin && mid < node.end) {
+                    const std::uint32_t bounds[3] = {node.begin, mid, node.end};
+                    for (int child = 0; child < 2; ++child) {
+                        Split split;
+                        if (!sweep_interval(bounds[child], bounds[child + 1], false, split)) return;
+                        if (split_admitted(split)) {
+                            pending.push_back({bounds[child], bounds[child + 1], split});
+                            std::push_heap(pending.begin(), pending.end(), worse);
+                        }
+                    }
+                }
+            }
+        };
+
+        if (worker_runtime_ && worker_runtime_->parallel() && F >= 2
+            && F * n >= kParallelSplitWork) {
+            worker_runtime_->parallel_for(F, run_feature);
+        } else {
+            for (std::size_t f = 0; f < F; ++f) run_feature(f);
+        }
+        if (cancelled.load(std::memory_order_relaxed)) {
+            if (aborted) *aborted = true;
+            return {};
+        }
+        std::vector<Split> selected;
+        for (auto& vec : per_feature) {
+            selected.insert(selected.end(), vec.begin(), vec.end());
+        }
+        return build_contexts(root_view, selected, local_orders, retain_local_orders,
+                              poll_search, aborted);
     }
 
     std::vector<std::shared_ptr<const FeatureContext>> build_contexts(
@@ -5426,7 +5585,7 @@ private:
     std::size_t data_solution_cache_hits_ = 0, shape_solution_cache_hits_ = 0;
     std::size_t parallel_candidate_batches_started_ = 0;
     std::size_t parallel_candidate_batches_published_ = 0;
-    bool use_cache_ = true, terminated_by_memory_ = false;
+    bool use_cache_ = true, terminated_by_memory_ = false, univariate_discretizer_ = false;
     std::atomic<bool> cancellation_requested_{false}, memory_stop_requested_{false};
     std::int64_t memory_byte_limit_ = -1;
     WorkerRuntime* worker_runtime_ = nullptr;
@@ -5450,7 +5609,15 @@ private:
 
 PYBIND11_MODULE(_literati, module) {
     py::class_<LeafEngine>(module, "LeafEngine")
-        .def(py::init<>()).def("fit", &LeafEngine::fit)
+        .def(py::init<>())
+        .def("fit", &LeafEngine::fit,
+             py::arg("X"), py::arg("y"), py::arg("regression"),
+             py::arg("max_depth"), py::arg("lambda"), py::arg("alpha"),
+             py::arg("max_order"), py::arg("candidate_counts"),
+             py::arg("time_limit_seconds"), py::arg("use_cache"),
+             py::arg("max_iter"), py::arg("terminated_by_memory"),
+             py::arg("memory_byte_limit"), py::arg("feature_names"),
+             py::arg("n_jobs"), py::arg("univariate_discretizer") = false)
         .def("predict", &LeafEngine::predict, py::arg("X"), py::arg("check_finite") = true)
         .def("predict_class_indices", &LeafEngine::predict_class_indices,
              py::arg("X"), py::arg("check_finite") = true)

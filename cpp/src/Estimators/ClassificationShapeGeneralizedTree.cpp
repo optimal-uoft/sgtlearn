@@ -172,7 +172,7 @@ void ClassificationShapeGeneralizedTree::fit(
         std::unordered_map<
             size_t, std::shared_ptr<InnerDiscretizer<std::vector<double>>>>
             adaptiveDiscs;
-        if (innerDiscretizerKind_ == InnerDiscretizerKind::Adaptive) {
+        if (innerDiscretizerKind_ == InnerDiscretizerKind::Multivariate) {
           for (auto &entry : buildAdaptiveDiscretizers(
                    criterion_, Xsub, ysub, wsub, features_, featureSubset,
                    innerParams_, classesPerOutput_)) {
@@ -189,7 +189,7 @@ void ClassificationShapeGeneralizedTree::fit(
           bool usedAdaptiveFallback = false;
           std::shared_ptr<InnerDiscretizer<std::vector<double>>> disc;
           if (feature.type == FeatureType::Continuous &&
-              innerDiscretizerKind_ == InnerDiscretizerKind::Adaptive) {
+              innerDiscretizerKind_ == InnerDiscretizerKind::Multivariate) {
             auto it = adaptiveDiscs.find(logicalIdx);
             if (it != adaptiveDiscs.end()) {
               disc = it->second;

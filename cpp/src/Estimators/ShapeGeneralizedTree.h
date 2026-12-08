@@ -109,7 +109,7 @@ protected:
       FeatureBaggingPickFn featureBagging, size_t pairwiseCandidates,
       double pairwisePenalty,
       InnerDiscretizerKind innerDiscretizerKind =
-          InnerDiscretizerKind::Univariate);
+          InnerDiscretizerKind::Multivariate);
 
   /** Commit an accepted outer split and push its child nodes onto ``nodes_``. */
   void commitSplitAndPushChildren(ShapeFunctionNode &parent,
@@ -266,7 +266,7 @@ protected:
   FeatureBaggingPickFn featureBagging_;
   size_t pairwiseCandidates_ = 0;
   double pairwisePenalty_ = 0.0;
-  InnerDiscretizerKind innerDiscretizerKind_ = InnerDiscretizerKind::Univariate;
+  InnerDiscretizerKind innerDiscretizerKind_ = InnerDiscretizerKind::Multivariate;
   std::vector<FeatureInfo> features_;
   OuterTreeBuilder outerTreeBuilder_;
   size_t nOutputs_ = 1;

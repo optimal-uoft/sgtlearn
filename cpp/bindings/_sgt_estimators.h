@@ -182,10 +182,10 @@ parseInnerDiscretizerKind(const std::string &raw) {
   const std::string s = normalizeCriterion(raw);
   if (s == "univariate")
     return InnerDiscretizerKind::Univariate;
-  if (s == "adaptive")
-    return InnerDiscretizerKind::Adaptive;
+  if (s == "multivariate")
+    return InnerDiscretizerKind::Multivariate;
   throw std::invalid_argument(
-      "inner_discretizer must be 'univariate' or 'adaptive'; got '" + raw +
+      "inner_discretizer must be 'univariate' or 'multivariate'; got '" + raw +
       "'");
 }
 
@@ -403,7 +403,7 @@ public:
       uint64_t random_state,
       py::object max_features = py::none(), size_t pairwiseCandidates = 0,
       double pairwisePenalty = 0.0, double branchingPenalty = 0.0,
-      std::string innerDiscretizer = "univariate") {
+      std::string innerDiscretizer = "multivariate") {
     criterionStr_ = criterion;
     const LearningCriterion crit = parseClassificationCriterion(criterion);
     const InnerDiscretizerKind discKind =
@@ -591,7 +591,7 @@ public:
       uint64_t random_state, py::object max_features = py::none(),
       size_t pairwiseCandidates = 0, double pairwisePenalty = 0.0,
       double branchingPenalty = 0.0,
-      std::string innerDiscretizer = "univariate") {
+      std::string innerDiscretizer = "multivariate") {
     criterionStr_ = criterion;
     const LearningCriterion crit = parseRegressionCriterion(criterion);
     const InnerDiscretizerKind discKind =

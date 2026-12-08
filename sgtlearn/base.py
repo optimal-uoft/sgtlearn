@@ -225,14 +225,14 @@ def _validate_int(name: str, value: int, minimum: int) -> int:
     return int(value)
 
 
-def _validate_inner_discretizer(value: Any) -> Literal["univariate", "adaptive"]:
+def _validate_inner_discretizer(value: Any) -> Literal["univariate", "multivariate"]:
     if isinstance(value, str):
         if value == "univariate":
             return "univariate"
-        if value == "adaptive":
-            return "adaptive"
+        if value == "multivariate":
+            return "multivariate"
     raise ValueError(
-        f"inner_discretizer must be 'univariate' or 'adaptive'; got {value!r}"
+        f"inner_discretizer must be 'univariate' or 'multivariate'; got {value!r}"
     )
 
 
@@ -285,10 +285,10 @@ class BaseShapeCART(BaseEstimator):
         min_samples_leaf: int,
         min_impurity_decrease: float,
         inner_max_depth: int | None,
-        inner_max_leaf_nodes: int,
+        inner_max_leaf_nodes: int = 32,
         inner_min_samples_leaf: int,
         inner_min_impurity_decrease: float,
-        inner_discretizer: Literal["univariate", "adaptive"] = "univariate",
+        inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int,
         coordinate_descent_patience: int,
         random_state: int | None,
@@ -377,11 +377,7 @@ class BaseShapeCART(BaseEstimator):
             float(self.pairwise_penalty),
             float(self.branching_penalty),
         )
-        native_kwargs: dict[str, Any] = (
-            {"inner_discretizer": inner_discretizer}
-            if inner_discretizer != "univariate"
-            else {}
-        )
+        native_kwargs: dict[str, Any] = {"inner_discretizer": inner_discretizer}
         return (
             resolved_features,
             tao_pair_scale,
@@ -580,7 +576,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         each feature. ``1`` corresponds to a standard CART threshold split;
         larger values produce richer shapes. ``None`` means unlimited depth,
         so ``inner_max_leaf_nodes`` alone controls the inner tree size.
-    inner_max_leaf_nodes : int, default=4
+    inner_max_leaf_nodes : int, default=32
         Maximum number of bins (leaves) the inner tree may form on a feature.
         The inner tree grows best-first until this limit. Both limits apply
         together: depth ``d`` allows at most ``2**d`` leaves, so setting
@@ -590,11 +586,12 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         Minimum samples per inner-tree leaf.
     inner_min_impurity_decrease : float, default=0.01
         Minimum impurity decrease required to accept an inner split.
-    inner_discretizer : {"univariate", "adaptive"}, default="univariate"
+    inner_discretizer : {"univariate", "multivariate"}, default="multivariate"
         Strategy used to discretize continuous features into shape-function
-        bins at each node: ``"univariate"`` grows a best-first inner tree;
-        ``"adaptive"`` selects candidate thresholds adaptively via a
-        DPDT/Literati-style discretizer using the same ``inner_*`` bounds.
+        bins at each node: ``"univariate"`` grows an independent best-first
+        1D inner tree per feature; ``"multivariate"`` selects candidate
+        thresholds jointly via a DPDT/Literati-style best-first CART
+        discretizer using the same ``inner_*`` bounds.
     coordinate_descent_max_iters : int, default=10
         Maximum coordinate-descent iterations used to refine the bin-to-branch
         assignment after the inner tree is built.
@@ -725,10 +722,10 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         min_samples_leaf: int = 4,
         min_impurity_decrease: float = 1.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 4,
+        inner_max_leaf_nodes: int = 32,
         inner_min_samples_leaf: int = 13,
         inner_min_impurity_decrease: float = 0.01,
-        inner_discretizer: Literal["univariate", "adaptive"] = "univariate",
+        inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
         random_state: int | None = 42,
@@ -968,7 +965,7 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         each feature. ``1`` corresponds to a standard CART threshold split;
         larger values produce richer shapes. ``None`` means unlimited depth,
         so ``inner_max_leaf_nodes`` alone controls the inner tree size.
-    inner_max_leaf_nodes : int, default=4
+    inner_max_leaf_nodes : int, default=32
         Maximum number of bins (leaves) the inner tree may form on a feature.
         The inner tree grows best-first until this limit. Both limits apply
         together: depth ``d`` allows at most ``2**d`` leaves, so setting
@@ -978,11 +975,12 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         Minimum samples per inner-tree leaf.
     inner_min_impurity_decrease : float, default=0.01
         Minimum impurity decrease required to accept an inner split.
-    inner_discretizer : {"univariate", "adaptive"}, default="univariate"
+    inner_discretizer : {"univariate", "multivariate"}, default="multivariate"
         Strategy used to discretize continuous features into shape-function
-        bins at each node: ``"univariate"`` grows a best-first inner tree;
-        ``"adaptive"`` selects candidate thresholds adaptively via a
-        DPDT/Literati-style discretizer using the same ``inner_*`` bounds.
+        bins at each node: ``"univariate"`` grows an independent best-first
+        1D inner tree per feature; ``"multivariate"`` selects candidate
+        thresholds jointly via a DPDT/Literati-style best-first CART
+        discretizer using the same ``inner_*`` bounds.
     coordinate_descent_max_iters : int, default=10
         Maximum coordinate-descent iterations used to refine the bin-to-branch
         assignment after the inner tree is built.
@@ -1099,10 +1097,10 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         min_samples_leaf: int = 4,
         min_impurity_decrease: float = 1.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 4,
+        inner_max_leaf_nodes: int = 32,
         inner_min_samples_leaf: int = 13,
         inner_min_impurity_decrease: float = 0.01,
-        inner_discretizer: Literal["univariate", "adaptive"] = "univariate",
+        inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
         random_state: int | None = 42,

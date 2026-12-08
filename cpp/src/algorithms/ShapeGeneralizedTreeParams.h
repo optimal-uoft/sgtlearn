@@ -46,11 +46,11 @@ struct CoordinateDescentParams {
 /**
  * Strategy for constructing inner continuous-feature discretizers at each
  * outer node:
- * - Univariate: independent 1D CART per continuous feature.
- * - Adaptive:   DPDT/Literati-style joint best-first CART across candidate
- *               continuous features to extract shared cut thresholds.
+ * - Univariate:   independent 1D CART per continuous feature.
+ * - Multivariate: DPDT/Literati-style joint best-first CART across candidate
+ *                 continuous features to extract shared cut thresholds.
  */
 enum class InnerDiscretizerKind {
   Univariate,
-  Adaptive,
+  Multivariate,
 };

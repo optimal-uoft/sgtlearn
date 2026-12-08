@@ -61,7 +61,7 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            py::arg("inner_min_leaf_size") = 1,
            py::arg("inner_min_gain_split") = 1e-7,
            py::arg("inner_max_depth") = 0,
-           py::arg("inner_max_leaf_nodes") = 0,
+           py::arg("inner_max_leaf_nodes") = 32,
            py::arg("coordinate_descent_max_iters") = 10,
            py::arg("coordinate_descent_patience") = 5,
            py::arg("random_state") = 42,
@@ -69,7 +69,7 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            py::arg("pairwise_candidates") = 0,
            py::arg("pairwise_penalty") = 0.0,
            py::arg("branching_penalty") = 0.0,
-           py::arg("inner_discretizer") = "univariate")
+           py::arg("inner_discretizer") = "multivariate")
       .def("fit", &ClassificationShapeGeneralizedTreePy::fit, py::arg("X"),
            py::arg("y"), py::arg("sample_weight") = py::none(),
            py::arg("features"),
@@ -140,14 +140,14 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            py::arg("outer_max_leaf_nodes") = 0,
            py::arg("inner_min_leaf_size") = 1,
            py::arg("inner_min_gain_split") = 1e-7, py::arg("inner_max_depth") = 0,
-           py::arg("inner_max_leaf_nodes") = 0,
+           py::arg("inner_max_leaf_nodes") = 32,
            py::arg("coordinate_descent_max_iters") = 10,
            py::arg("coordinate_descent_patience") = 5,
            py::arg("random_state") = 42, py::arg("max_features") = py::none(),
            py::arg("pairwise_candidates") = 0,
            py::arg("pairwise_penalty") = 0.0,
            py::arg("branching_penalty") = 0.0,
-           py::arg("inner_discretizer") = "univariate",
+           py::arg("inner_discretizer") = "multivariate",
            R"(Regression tree. For each branch count, ``squared_error`` seeds bins with
 weighted k-means over bin means, starts from the inner tree's root split instead
 when that is no worse, and refines with coordinate descent, keeping the best

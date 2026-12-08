@@ -1,4 +1,4 @@
-"""Tests for ``inner_discretizer="adaptive"`` across SGT trees and forests."""
+"""Tests for ``inner_discretizer="multivariate"`` across SGT trees and forests."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ def _base_kwargs(estimator_cls: type, **overrides: Any) -> dict[str, Any]:
         "inner_max_leaf_nodes": 4,
         "inner_min_samples_leaf": 5,
         "inner_min_impurity_decrease": 0.0,
-        "inner_discretizer": "adaptive",
+        "inner_discretizer": "multivariate",
         "tao_n_runs": 0,
         "random_state": 0,
     }
@@ -90,15 +90,21 @@ def _base_kwargs(estimator_cls: type, **overrides: Any) -> dict[str, Any]:
 
 @pytest.mark.parametrize("estimator_cls", ALL_ESTIMATORS)
 def test_clone_and_get_params_roundtrip(estimator_cls: type) -> None:
-    est = estimator_cls(inner_discretizer="adaptive")
-    assert est.get_params()["inner_discretizer"] == "adaptive"
-    cloned = clone(est)
-    assert cloned.get_params()["inner_discretizer"] == "adaptive"
-    assert estimator_cls().get_params()["inner_discretizer"] == "univariate"
+    default_params = estimator_cls().get_params()
+    assert default_params["inner_discretizer"] == "multivariate"
+    assert default_params["inner_max_leaf_nodes"] == 32
+
+    for mode in ("univariate", "multivariate"):
+        est = estimator_cls(inner_discretizer=mode)
+        assert est.get_params()["inner_discretizer"] == mode
+        cloned = clone(est)
+        assert cloned.get_params()["inner_discretizer"] == mode
 
 
 @pytest.mark.parametrize("estimator_cls", ALL_ESTIMATORS)
-@pytest.mark.parametrize("bad_value", ["bogus", "ADAPTIVE", "", None, 1, True])
+@pytest.mark.parametrize(
+    "bad_value", ["adaptive", "bogus", "MULTIVARIATE", "", None, 1, True]
+)
 def test_invalid_inner_discretizer_raises_value_error(
     estimator_cls: type, bad_value: Any
 ) -> None:
@@ -138,6 +144,7 @@ def test_invalid_inner_discretizer_refit_preserves_fitted_state(
     np.testing.assert_array_equal(model.predict(X), before_pred)
 
 
+@pytest.mark.parametrize("mode", ["univariate", "multivariate"])
 @pytest.mark.parametrize(
     ("estimator_cls", "native_attr"),
     [
@@ -146,9 +153,12 @@ def test_invalid_inner_discretizer_refit_preserves_fitted_state(
     ],
 )
 def test_native_constructor_forwarding(
-    monkeypatch: pytest.MonkeyPatch, estimator_cls: type, native_attr: str
+    monkeypatch: pytest.MonkeyPatch,
+    estimator_cls: type,
+    native_attr: str,
+    mode: str,
 ) -> None:
-    """Verify ``inner_discretizer="adaptive"`` is passed as a keyword arg to C++."""
+    """Verify ``inner_discretizer`` is passed as a keyword arg to C++."""
     seen_kwargs: list[dict[str, Any]] = []
 
     class _StopAfterInit(RuntimeError):
@@ -161,8 +171,8 @@ def test_native_constructor_forwarding(
     monkeypatch.setattr(sgt_base, native_attr, _spy)
     X, y = _clf_data(n_samples=20, n_features=2)
     with pytest.raises(_StopAfterInit):
-        estimator_cls(inner_discretizer="adaptive", random_state=0).fit(X, y)
-    assert seen_kwargs == [{"inner_discretizer": "adaptive"}]
+        estimator_cls(inner_discretizer=mode, random_state=0).fit(X, y)
+    assert seen_kwargs == [{"inner_discretizer": mode}]
 
 
 # ---------------------------------------------------------------------------
@@ -330,4 +340,4 @@ def test_adaptive_forest_feature_importances(estimator_cls: type) -> None:
     forest = estimator_cls(**_base_kwargs(estimator_cls)).fit(X, y)
     assert forest.mean_feature_importances_.shape == (X.shape[1],)
     assert forest.std_feature_importance_.shape == (X.shape[1],)
-    assert all(t.inner_discretizer == "adaptive" for t in forest.estimators_)
+    assert all(t.inner_discretizer == "multivariate" for t in forest.estimators_)

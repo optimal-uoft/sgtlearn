@@ -1,7 +1,7 @@
 /**
  * @file test_adaptive_discretizer.cpp
  * @brief Catch2 tests for ThresholdUnivariateDiscretizer, AdaptiveCartDiscretizer,
- *        and ShapeGeneralizedTree with InnerDiscretizerKind::Adaptive.
+ *        and ShapeGeneralizedTree with InnerDiscretizerKind::Multivariate.
  */
 
 #include "Discretizers/adaptive/AdaptiveCartDiscretizer.h"
@@ -269,7 +269,7 @@ TEST_CASE("AdaptiveCartDiscretizer respects maxLeafNodes budget and multi-output
   REQUIRE(totalFiniteThresholds <= 3);
 }
 
-TEST_CASE("ClassificationShapeGeneralizedTree and RegressionShapeGeneralizedTree fit with Adaptive discretizer") {
+TEST_CASE("ClassificationShapeGeneralizedTree and RegressionShapeGeneralizedTree fit with Multivariate discretizer") {
   arma::fmat X(2, 16);
   arma::Mat<size_t> yClf(1, 16);
   arma::Mat<float> yReg(1, 16);
@@ -285,6 +285,15 @@ TEST_CASE("ClassificationShapeGeneralizedTree and RegressionShapeGeneralizedTree
   const auto features = continuousFeatures(2);
   const auto w = unitWeights(16);
 
+  // Verify C++ defaults: Multivariate discretizer and 32 inner max leaf nodes.
+  ClassificationShapeGeneralizedTree defaultClf(LearningCriterion::Gini, 2, 2);
+  REQUIRE(defaultClf.innerDiscretizerKind() == InnerDiscretizerKind::Multivariate);
+  REQUIRE(defaultClf.innerParams().maxLeafNodes == 32);
+
+  RegressionShapeGeneralizedTree defaultReg(LearningCriterion::SquaredError, 2);
+  REQUIRE(defaultReg.innerDiscretizerKind() == InnerDiscretizerKind::Multivariate);
+  REQUIRE(defaultReg.innerParams().maxLeafNodes == 32);
+
   TreeBuildingParams outer;
   outer.minLeafSize = 1;
   outer.maxDepth = 2;
@@ -294,20 +303,20 @@ TEST_CASE("ClassificationShapeGeneralizedTree and RegressionShapeGeneralizedTree
 
   ClassificationShapeGeneralizedTree clf(
       LearningCriterion::Gini, 2, /*numPartitions=*/3, outer, inner, {}, 42, {},
-      0, 0.0, InnerDiscretizerKind::Adaptive);
+      0, 0.0, InnerDiscretizerKind::Multivariate);
   clf.fit(X, yClf, w, features);
   REQUIRE(clf.isFitted());
-  REQUIRE(clf.innerDiscretizerKind() == InnerDiscretizerKind::Adaptive);
+  REQUIRE(clf.innerDiscretizerKind() == InnerDiscretizerKind::Multivariate);
   const auto clfPreds = clf.predict(X);
   for (size_t i = 0; i < 16; ++i)
     REQUIRE(clfPreds(0, i) == yClf(0, i));
 
   RegressionShapeGeneralizedTree reg(
       LearningCriterion::SquaredError, /*numPartitions=*/3, outer, inner, {},
-      42, {}, 0, 0.0, InnerDiscretizerKind::Adaptive);
+      42, {}, 0, 0.0, InnerDiscretizerKind::Multivariate);
   reg.fit(X, yReg, w, features);
   REQUIRE(reg.isFitted());
-  REQUIRE(reg.innerDiscretizerKind() == InnerDiscretizerKind::Adaptive);
+  REQUIRE(reg.innerDiscretizerKind() == InnerDiscretizerKind::Multivariate);
   const auto regPreds = reg.predict(X);
   for (size_t i = 0; i < 16; ++i)
     REQUIRE_THAT(regPreds(0, i), WithinAbs(yReg(0, i), 1e-4));

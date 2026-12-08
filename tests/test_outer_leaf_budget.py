@@ -73,7 +73,8 @@ def test_regression_budget_fallback_uses_best_router_and_rekeys(strength, expand
     ])
     model = SGTRegressor(
         **algorithm_params(num_partitions=3, max_depth=2, max_leaf_nodes=cap,
-        inner_max_depth=2, inner_max_leaf_nodes=3, tao_n_runs=0, random_state=42,
+        inner_max_depth=2, inner_max_leaf_nodes=3,
+        inner_discretizer="univariate", tao_n_runs=0, random_state=42,
     )).fit(X, y)
     nodes = model.tree_export()["nodes"]
     assert sum(node["is_leaf"] for node in nodes) == cap
