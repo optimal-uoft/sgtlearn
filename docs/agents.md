@@ -52,7 +52,8 @@ from sgtlearn.optimal import LiteratiClassifier
 
 opt = LiteratiClassifier(
     max_depth=3,
-    lambda_=0.01,
+    lambda_=0.005,
+    alpha_=0.001,
     max_order=2,
     inner_discretizer="multivariate",
     time_limit=10.0,
@@ -64,7 +65,12 @@ print(export_text(opt, feature_names=X.columns.tolist()))
 plot_tree(opt, X=X_train, feature_names=X.columns.tolist())
 ```
 
-`LiteratiClassifier` and `LiteratiRegressor` require finite numeric `X` (no NaNs) and do not use `TAO_refine`.
+Best practices for Literati:
+
+- **Low switchpoints (`max_order` 2–3) vs. high switchpoints:** Keep Literati at `max_order` 2 or 3 (few change points per split). If the problem benefits from high-switchpoint shape functions (many bins/change points per node), use **ShapeCART** (and optionally **`TAO_refine`**) instead — see [Choosing an Algorithm](algorithms.rst).
+- **Always set `time_limit`:** Literati is an anytime solver (default `time_limit=300.0`). Set a tight per-fit budget (e.g., `2.0`–`15.0`s) inside CV searches and inspect `is_solved()`, `root_dual`, and `root_primal` to see whether the tree is proven optimal or stopped at the best incumbent.
+- **Tune `lambda_` and `alpha_` with `alpha_ <= lambda_`:** For classification, start in `1e-5`–`1e-2` (log-spaced) with `alpha_ <= lambda_`; for regression, scale both with target variance. Prefer `inner_discretizer="multivariate"` (default) and compact `n_candidates_list` schedules (`(8, 8)`, `(16, 8)`) before trying `"univariate"`.
+- **Constraints:** `LiteratiClassifier` and `LiteratiRegressor` require finite `float64` numeric `X` and `y` (no NaNs), use binary univariate splits only, and do not use `TAO_refine`.
 
 ## Hyperparameter tuning
 
@@ -84,7 +90,7 @@ See the [hyperparameter tuning tutorial](tutorials/hyperparameter-tuning.ipynb) 
 | Binary SGT + TAO | Fit the tree, then call `TAO_refine(model, X_train, y_train, n_runs=10)`. |
 | Ternary SGT (SGT₃) | Set `branching_factor=3` (optionally with `branching_penalty` and post-fit `TAO_refine`). |
 | Bivariate SGT (S²GT) | Set `pairwise_candidates=0.5` with `branching_factor=2` (and optionally `branching_factor=3` last). |
-| Optimal SGT (Literati) | Use `LiteratiClassifier` / `LiteratiRegressor` (`max_depth=2..6`, `lambda_`, `max_order`, `time_limit`) when global optimality or minimal tree size is the priority. |
+| Optimal SGT (Literati) | Use `LiteratiClassifier` / `LiteratiRegressor` (`max_depth=2..6`, `max_order=2..3`, `lambda_`, `alpha_ <= lambda_`, explicit `time_limit`) for shallow, **low-switchpoint** trees when global optimality or minimal tree size is the priority. Use ShapeCART + `TAO_refine` for **high-switchpoint** shape functions. |
 | Random SG Forest | Use `RandomSGForestClassifier` / `RandomSGForestRegressor` when predictive accuracy matters more than a single-tree explanation. |
 
 Use the same CV folds and metric across candidates. Time one representative fit before launching a large search.

@@ -150,7 +150,7 @@ Contributions are welcome. Feel free to open an issue or pull request.
 
 ## Citation
 
-If you use this package in your research, please cite:
+If you use ShapeCART, ShapeTAO, or SGTs in your research, please cite:
 
 ```bibtex
 @article{upadhya2026empowering,
@@ -159,6 +159,17 @@ If you use this package in your research, please cite:
   journal={Advances in Neural Information Processing Systems},
   volume={38},
   pages={122263--122308},
+  year={2026}
+}
+```
+
+If you use Literati (`sgtlearn.optimal`), please also cite:
+
+```bibtex
+@article{upadhya2026literati,
+  title={Literati: Towards Anytime Optimal Shape Generalized Trees via AO*},
+  author={Upadhya, Nakul and Cohen, Eldan},
+  journal={arXiv preprint arXiv:2609.09299},
   year={2026}
 }
 ```

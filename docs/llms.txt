@@ -7,6 +7,7 @@
 - [For AI coding agents](https://sgtlearn.readthedocs.io/en/latest/agents.html): Fit, tune, compare, and inspect ShapeCART and Literati models.
 - [Installation](https://sgtlearn.readthedocs.io/en/latest/installation.html): Install wheels (`pip install sgtlearn`, `pip install "sgtlearn[tune]"`) or build from source.
 - [Quick Start](https://sgtlearn.readthedocs.io/en/latest/quickstart.html): ShapeCART, forests, Literati, TAO refinement, and tree inspection.
+- [Choosing an Algorithm](https://sgtlearn.readthedocs.io/en/latest/algorithms.html): ShapeCART vs. TAO refinement vs. Literati (high- vs. low-switchpoint trade-offs).
 
 ## Reference and tutorials
 
