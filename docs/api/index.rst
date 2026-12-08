@@ -1,7 +1,9 @@
 API Reference
 =============
 
-The public API is re-exported from the top-level ``sgtlearn`` package.
+Core estimators, TAO refinement, plotting/export, and datasets are re-exported
+from the top-level ``sgtlearn`` package. Optimal trees and hyperparameter
+tuning helpers live in ``sgtlearn.optimal`` and ``sgtlearn.tune``.
 
 .. currentmodule:: sgtlearn
 
@@ -24,6 +26,8 @@ The public API is re-exported from the top-level ``sgtlearn`` package.
 
    estimators
    ensemble
+   optimal
    tao
+   tune
    plotting
    datasets

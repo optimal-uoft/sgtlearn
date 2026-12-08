@@ -8,18 +8,27 @@ From PyPI
 
    pip install sgtlearn
 
-Wheels are published for CPython 3.11–3.14 on Linux, macOS, and Windows
-(x86_64 + arm64); no compiler is needed for a binary install.
+Binary wheels are published for CPython 3.11–3.14 on Linux, macOS, and Windows
+(x86_64 and arm64); no C++ compiler is required.
 
-For Optuna parameter suggestions, install the optional tuning extra:
+Optional extras
+^^^^^^^^^^^^^^^
 
-.. code-block:: bash
+- **Hyperparameter tuning** (Optuna suggestions via :doc:`api/tune`; not
+  required for ordinary estimator fitting or scikit-learn grid/randomized
+  search):
 
-   pip install 'sgtlearn[tune]'
+  .. code-block:: bash
 
-The :doc:`tutorials/hyperparameter-tuning` tutorial shows how to tune a model
-with ``suggest_params``.
-Optuna is not required for ordinary estimator fitting.
+     pip install "sgtlearn[tune]"
+
+- **Documentation** (Sphinx, Furo theme, MyST, and notebook rendering):
+
+  .. code-block:: bash
+
+     pip install "sgtlearn[docs]"
+
+See :doc:`tutorials/hyperparameter-tuning` for usage with ``suggest_params``.
 
 Requirements
 ------------
@@ -28,18 +37,15 @@ Requirements
 - ``numpy`` ≥ 1.20
 - ``scikit-learn`` ≥ 1.9
 - ``joblib`` ≥ 1.2
-- ``matplotlib`` ≥ 3.10.9, ``seaborn`` ≥ 0.13.2 (plotting)
+- ``matplotlib`` ≥ 3.10.9 (plotting)
 
 Developer setup (build from source)
 -----------------------------------
 
-Use a project-local virtual environment so Python, pytest, and scikit-learn stay
-isolated and reproducible.
+Use a project-local virtual environment to isolate Python and build tools.
 
 uv (recommended)
 ^^^^^^^^^^^^^^^^
-
-``uv`` provisions a hermetic CPython and resolves the dev extras in one step:
 
 .. code-block:: bash
 
@@ -56,26 +62,24 @@ pip + venv (editable)
    pip install -U pip
    pip install -e ".[dev]"
 
-The editable install builds the C++ extensions via scikit-build-core and
-installs the ``sgtlearn`` package plus native modules into ``.venv``.
+The editable install compiles the C++ extensions via ``scikit-build-core`` and
+installs ``sgtlearn`` plus its native modules into ``.venv``.
 
 .. warning::
 
-   **Anaconda users:** do not bootstrap the venv from an Anaconda Python.
-   Anaconda ships a ``libstdc++.so.6`` that lags the symbol versions produced by
-   recent system compilers (gcc ≥ 13), so the install succeeds but
-   ``import sgtlearn`` fails with ``ImportError: GLIBCXX_3.4.NN not found``.
-   Use a non-Anaconda Python — e.g. ``uv venv --python 3.12 .venv``, ``pyenv``,
-   or your distro's ``python3``.
+   **Anaconda users:** do not create the venv from an Anaconda Python. Anaconda
+   ships an older ``libstdc++.so.6`` than recent system compilers (gcc ≥ 13),
+   which can cause ``ImportError: GLIBCXX_3.4.NN not found`` at import time.
+   Use a non-Anaconda Python (e.g. ``uv venv --python 3.12 .venv``, ``pyenv``,
+   or the system ``python3``).
 
 Build workflow (scikit-build-core + CMake)
 ------------------------------------------
 
-``pip install .`` drives this build path:
+``pip install .`` runs the following steps:
 
-1. ``pyproject.toml`` selects ``scikit_build_core.build`` as the backend.
-2. CMake is configured from ``cpp/CMakeLists.txt``.
-3. Each file in ``cpp/bindings/*.cpp`` becomes one pybind11 module target.
-4. After each module is built, ``pybind11-stubgen`` generates a matching ``.pyi``
-   (best effort; a missing or failing stubgen does not break the build).
-5. Any generated ``.pyi`` is installed alongside the module ``.so``.
+1. ``pyproject.toml`` selects ``scikit_build_core.build`` as the build backend.
+2. CMake configures from ``cpp/CMakeLists.txt``.
+3. Each file in ``cpp/bindings/*.cpp`` compiles into one pybind11 module target.
+4. ``pybind11-stubgen`` generates a matching ``.pyi`` stub on a best-effort
+   basis and installs it alongside the compiled module.

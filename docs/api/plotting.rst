@@ -3,7 +3,12 @@ Plotting & Export
 
 .. currentmodule:: sgtlearn
 
-Visualize a fitted SGT, or export it as indented text rules or Graphviz DOT.
+Visualize a fitted ShapeCART (:class:`SGTClassifier`, :class:`SGTRegressor`) or
+Literati (:class:`~sgtlearn.optimal.LiteratiClassifier`,
+:class:`~sgtlearn.optimal.LiteratiRegressor`) estimator, or export it as
+indented text rules or Graphviz DOT. All three functions consume the estimator's
+``tree_export()`` dictionary, so both estimator families share the same plotting
+and export interface.
 
 plot_tree
 ---------

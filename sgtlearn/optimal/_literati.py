@@ -151,74 +151,190 @@ class _BaseLiterati(BaseEstimator):
         return self._engine_.predict(X, False)
 
     def get_depth(self):
-        """Return the depth of the incumbent tree."""
+        """Return the depth of the incumbent tree.
+
+        Returns
+        -------
+        int
+            Maximum depth of the fitted tree.
+        """
         check_is_fitted(self)
         return self._engine_.depth
 
     def get_n_leaves(self):
-        """Return the number of leaves in the incumbent tree."""
+        """Return the number of leaves in the incumbent tree.
+
+        Returns
+        -------
+        int
+            Leaf count of the fitted tree.
+        """
         check_is_fitted(self)
         return self._engine_.n_leaves
 
     def is_solved(self):
-        """Return whether the incumbent is certified over the generated candidates."""
+        """Return whether the incumbent is certified optimal over generated candidates.
+
+        Returns
+        -------
+        bool
+            ``True`` when the root primal and dual bounds match over the
+            adaptive candidate space.
+        """
         check_is_fitted(self)
         return self._engine_.solved
 
     @property
     def root_primal(self):
-        """Return the incumbent's regularized training objective."""
+        """float: Incumbent regularized training objective (normalized per sample)."""
         check_is_fitted(self)
         return self._engine_.primal / self.n_samples_
 
     @property
     def root_dual(self):
-        """Return the current lower bound on the regularized training objective."""
+        """float: Current lower bound on the regularized training objective (per sample)."""
         check_is_fitted(self)
         return self._engine_.dual / self.n_samples_
 
     def export_tree(self):
-        """Return a list of node dictionaries in preorder."""
+        """Return a list of node dictionaries in preorder.
+
+        Returns
+        -------
+        list of dict
+            Preorder node dictionaries describing the incumbent tree.
+        """
         check_is_fitted(self)
         return self._engine_.export_tree()
 
     def tree_export(self) -> dict:
-        """Return a tree dictionary compatible with SGT export and plotting."""
+        """Return a tree dictionary compatible with SGT export and plotting.
+
+        Returns
+        -------
+        dict
+            Tree representation accepted by :func:`~sgtlearn.plot_tree`,
+            :func:`~sgtlearn.export_text`, and :func:`~sgtlearn.export_graphviz`.
+        """
         check_is_fitted(self)
         return self._engine_.tree_export()
 
 
 class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
-    """Fit an anytime shape-generalized tree using misclassification rate.
+    """Anytime optimal shape-generalized tree classifier using misclassification rate.
 
-    Each split costs `lambda_` plus `alpha_` per change point beyond the
-    first. `max_depth` bounds tree depth, and `max_order` bounds the number
-    of change points per split. `n_candidates_list` sets the adaptive CART
-    candidate budget from the root down, or uses one budget at every level
-    when given an integer. The default budget is at least 16 per level.
+    Uses AO* best-first search over adaptive CART candidate splits. Each split
+    incurs a per-sample penalty of ``lambda_``, plus ``alpha_`` for each change
+    point beyond the first when ``max_order > 1``.
 
-    `time_limit` is the search time in seconds. `max_iter=-1` removes the
-    expansion limit. `memory_limit` is peak RSS in MiB and is disabled for
-    nonpositive values. `n_jobs=-1` uses all available threads.
-    `inner_discretizer` selects `"multivariate"` (joint best-first CART across
-    features, default) or `"univariate"` (independent per-feature 1D CART).
-    `history_` records iteration, lower bound, incumbent objective and
-    elapsed search time. Bounds apply to the adaptive candidate space.
+    Parameters
+    ----------
+    max_depth : int, default=4
+        Maximum depth of the tree.
+    lambda_ : float, default=0.0
+        Nonnegative per-split complexity penalty, normalized per sample.
+    alpha_ : float, default=0.0
+        Nonnegative penalty per extra change point beyond the first
+        (active when ``max_order > 1``), normalized per sample.
+    max_order : int, default=1
+        Maximum number of change points per split (``>= 1``).
+    time_limit : float, default=300.0
+        Search time budget in seconds (must be positive).
+    max_iter : int, default=-1
+        Maximum AO* node expansions. ``-1`` removes the expansion limit.
+    n_candidates_list : int or sequence of int, optional
+        Adaptive CART candidate budget per depth level from the root down, or
+        a single integer reused at every level. Defaults to ``16`` per level
+        (clamped below by ``max_order``).
+    use_cache : bool, default=True
+        Whether to cache solved subproblems during AO* search.
+    memory_limit : float, default=-1.0
+        Peak RSS memory limit in MiB. Nonpositive values disable the limit.
+    n_jobs : int or None, default=-1
+        Number of worker threads. ``-1`` uses all available threads; ``None``
+        runs single-threaded.
+    inner_discretizer : {"multivariate", "univariate"}, default="multivariate"
+        Candidate threshold generator: ``"multivariate"`` runs joint best-first
+        CART across all features; ``"univariate"`` runs independent 1D CART per
+        feature.
+
+    Attributes
+    ----------
+    classes_ : ndarray of shape (n_classes,)
+        Unique class labels observed during ``fit``.
+    n_samples_ : int
+        Number of training samples.
+    n_features_in_ : int
+        Number of features seen during ``fit``.
+    feature_names_in_ : ndarray of shape (n_features,)
+        Feature names seen during ``fit`` (defined only when ``X`` has string
+        feature names).
+    history_ : ndarray of shape (n_records, 4)
+        Search trace with columns ``(iteration, dual_bound, primal_objective,
+        elapsed_seconds)``. Objectives are normalized per sample.
+    iterations_run_ : int
+        Total AO* iterations completed.
+    fit_time_ : float
+        Wall-clock search time in seconds.
+    terminated_by_memory_ : bool
+        ``True`` if search stopped because ``memory_limit`` was reached.
+
+    Notes
+    -----
+    Optimality bounds (:attr:`root_primal`, :attr:`root_dual`, and
+    :meth:`is_solved`) apply to the adaptive candidate space generated by CART.
+
+    See Also
+    --------
+    LiteratiRegressor : Anytime optimal shape-generalized tree regressor.
+    sgtlearn.SGTClassifier : Greedy ShapeCART classifier.
+    sgtlearn.plot_tree : Plot fitted ShapeCART or Literati trees.
     """
 
     def fit(self, X, y):
-        """Fit the classifier to finite numeric features and class labels."""
+        """Fit the classifier to finite numeric features and class labels.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric training feature matrix.
+        y : array-like of shape (n_samples,)
+            Target class labels.
+
+        Returns
+        -------
+        self : LiteratiClassifier
+            Fitted estimator.
+        """
         return self._fit(X, y, regression=False)
 
     def predict(self, X):
-        """Predict class labels."""
+        """Predict class labels for samples in ``X``.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric feature matrix.
+
+        Returns
+        -------
+        y_pred : ndarray of shape (n_samples,)
+            Predicted class labels in the original label space.
+        """
         check_is_fitted(self)
         X = validate_data(self, X, reset=False, dtype=np.float64, order="C")
         encoded = self._engine_.predict_class_indices(X, False)
         return self.classes_[encoded]
 
     def export_tree(self):
-        """Return nodes with predictions in the original class label space."""
+        """Return preorder node dictionaries with original class labels.
+
+        Returns
+        -------
+        list of dict
+            Preorder node dictionaries with ``pred_class`` mapped back to
+            :attr:`classes_`.
+        """
         nodes = super().export_tree()
         labels = self.classes_.tolist()
         for node in nodes:
@@ -227,17 +343,101 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
 
 
 class LiteratiRegressor(RegressorMixin, _BaseLiterati):
-    """Fit an anytime shape-generalized tree using mean squared error.
+    """Anytime optimal shape-generalized tree regressor using mean squared error.
 
-    Leaves predict the mean of their training targets. CART generates
-    candidate change points by variance reduction. Search parameters and
-    diagnostics match those of :class:`LiteratiClassifier`.
+    Uses AO* best-first search over adaptive CART candidate splits generated by
+    variance reduction. Leaves predict the mean of their training targets.
+
+    Parameters
+    ----------
+    max_depth : int, default=4
+        Maximum depth of the tree.
+    lambda_ : float, default=0.0
+        Nonnegative per-split complexity penalty, normalized per sample.
+    alpha_ : float, default=0.0
+        Nonnegative penalty per extra change point beyond the first
+        (active when ``max_order > 1``), normalized per sample.
+    max_order : int, default=1
+        Maximum number of change points per split (``>= 1``).
+    time_limit : float, default=300.0
+        Search time budget in seconds (must be positive).
+    max_iter : int, default=-1
+        Maximum AO* node expansions. ``-1`` removes the expansion limit.
+    n_candidates_list : int or sequence of int, optional
+        Adaptive CART candidate budget per depth level from the root down, or
+        a single integer reused at every level. Defaults to ``16`` per level
+        (clamped below by ``max_order``).
+    use_cache : bool, default=True
+        Whether to cache solved subproblems during AO* search.
+    memory_limit : float, default=-1.0
+        Peak RSS memory limit in MiB. Nonpositive values disable the limit.
+    n_jobs : int or None, default=-1
+        Number of worker threads. ``-1`` uses all available threads; ``None``
+        runs single-threaded.
+    inner_discretizer : {"multivariate", "univariate"}, default="multivariate"
+        Candidate threshold generator: ``"multivariate"`` runs joint best-first
+        CART across all features; ``"univariate"`` runs independent 1D CART per
+        feature.
+
+    Attributes
+    ----------
+    n_samples_ : int
+        Number of training samples.
+    n_features_in_ : int
+        Number of features seen during ``fit``.
+    feature_names_in_ : ndarray of shape (n_features,)
+        Feature names seen during ``fit`` (defined only when ``X`` has string
+        feature names).
+    history_ : ndarray of shape (n_records, 4)
+        Search trace with columns ``(iteration, dual_bound, primal_objective,
+        elapsed_seconds)``. Objectives are normalized per sample.
+    iterations_run_ : int
+        Total AO* iterations completed.
+    fit_time_ : float
+        Wall-clock search time in seconds.
+    terminated_by_memory_ : bool
+        ``True`` if search stopped because ``memory_limit`` was reached.
+
+    Notes
+    -----
+    Optimality bounds (:attr:`root_primal`, :attr:`root_dual`, and
+    :meth:`is_solved`) apply to the adaptive candidate space generated by CART.
+
+    See Also
+    --------
+    LiteratiClassifier : Anytime optimal shape-generalized tree classifier.
+    sgtlearn.SGTRegressor : Greedy ShapeCART regressor.
+    sgtlearn.plot_tree : Plot fitted ShapeCART or Literati trees.
     """
 
     def fit(self, X, y):
-        """Fit the regressor to finite numeric features and targets."""
+        """Fit the regressor to finite numeric features and targets.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric training feature matrix.
+        y : array-like of shape (n_samples,)
+            Numeric target values.
+
+        Returns
+        -------
+        self : LiteratiRegressor
+            Fitted estimator.
+        """
         return self._fit(X, y, regression=True)
 
     def predict(self, X):
-        """Predict numeric targets."""
+        """Predict numeric targets for samples in ``X``.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric feature matrix.
+
+        Returns
+        -------
+        y_pred : ndarray of shape (n_samples,)
+            Predicted target values.
+        """
         return self._predict(X)
