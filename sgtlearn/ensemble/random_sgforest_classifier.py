@@ -294,6 +294,18 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
                 acc *= scale
         return accs[0] if n_outputs == 1 else accs
 
+    def predict_log_proba(self, X: np.ndarray) -> Any:
+        """Class log-probabilities aligned with :attr:`classes_`.
+
+        Single output: an array of shape ``(n_samples, n_classes)``.
+        Multi-output: a list of such arrays, one per output (sklearn
+        convention).
+        """
+        proba = self.predict_proba(X)
+        if self.n_outputs_ == 1:
+            return np.log(proba)
+        return [np.log(p) for p in proba]
+
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Predict the class with the highest mean probability for each output.
 
