@@ -431,6 +431,17 @@ class BaseShapeCART(BaseEstimator):
         check_is_fitted(self, attributes=("_processed_features",))
         return self._processed_features
 
+    def get_depth(self) -> int:
+        """Return the depth of the fitted outer tree."""
+        check_is_fitted(self, attributes=("_est",))
+        nodes = self._est.tree_export()["nodes"]
+        return max((int(node["depth"]) for node in nodes), default=0)
+
+    def get_n_leaves(self) -> int:
+        """Return the number of leaves in the fitted outer tree."""
+        check_is_fitted(self, attributes=("_est",))
+        return int(self._est.num_leaves)
+
     def tree_export(self) -> dict:
         """Return a flat dict snapshot of the fitted tree."""
         check_is_fitted(self, attributes=("_est",))
@@ -855,6 +866,18 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         """
         X32 = self._validate_predict_X(X, attributes=("_est", "_le"))
         return self._predict_proba_native(X32)
+
+    def predict_log_proba(self, X: np.ndarray) -> Any:
+        """Class log-probabilities aligned with :attr:`classes_`.
+
+        Single output: an array of shape ``(n_samples, n_classes)``.
+        Multi-output: a list of such arrays, one per output (sklearn
+        convention).
+        """
+        proba = self.predict_proba(X)
+        if self.n_outputs_ == 1:
+            return np.log(proba)
+        return [np.log(p) for p in proba]
 
 
 class SGTRegressor(RegressorMixin, BaseShapeCART):

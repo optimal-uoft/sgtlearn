@@ -129,8 +129,10 @@ class _BaseLiterati(BaseEstimator):
             self.inner_discretizer == "univariate",
         )
         self.n_samples_ = n_samples
+        self.n_outputs_ = 1
         if not regression:
             self.classes_ = classes
+            self.n_classes_ = len(classes)
         history = engine.history_array
         history[:, 1:3] /= n_samples
         self.history_ = history
@@ -260,6 +262,10 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
     ----------
     classes_ : ndarray of shape (n_classes,)
         Unique class labels observed during ``fit``.
+    n_classes_ : int
+        Number of classes observed during ``fit``.
+    n_outputs_ : int
+        Number of outputs (always ``1``).
     n_samples_ : int
         Number of training samples.
     n_features_in_ : int
@@ -324,6 +330,42 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
         encoded = self._engine_.predict_class_indices(X, False)
         return self.classes_[encoded]
 
+    def predict_proba(self, X):
+        """Predict class probabilities for samples in ``X``.
+
+        The predicted class probability is the fraction of training samples of
+        each class in the leaf reached by each sample, aligned with
+        :attr:`classes_`.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric feature matrix.
+
+        Returns
+        -------
+        proba : ndarray of shape (n_samples, n_classes)
+            Class probabilities in the order of :attr:`classes_`.
+        """
+        check_is_fitted(self)
+        X = validate_data(self, X, reset=False, dtype=np.float64, order="C")
+        return self._engine_.predict_proba(X, False)
+
+    def predict_log_proba(self, X):
+        """Predict class log-probabilities for samples in ``X``.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite numeric feature matrix.
+
+        Returns
+        -------
+        log_proba : ndarray of shape (n_samples, n_classes)
+            Class log-probabilities in the order of :attr:`classes_`.
+        """
+        return np.log(self.predict_proba(X))
+
     def export_tree(self):
         """Return preorder node dictionaries with original class labels.
 
@@ -379,6 +421,8 @@ class LiteratiRegressor(RegressorMixin, _BaseLiterati):
 
     Attributes
     ----------
+    n_outputs_ : int
+        Number of outputs (always ``1``).
     n_samples_ : int
         Number of training samples.
     n_features_in_ : int

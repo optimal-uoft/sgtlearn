@@ -81,11 +81,13 @@ struct FlatNode {
 struct FlatTree {
     std::vector<FlatNode> nodes;
     std::vector<double> thresholds;
+    std::vector<double> leaf_probs;
     std::uint32_t max_thresholds = 0;
 
     void clear() noexcept {
         nodes.clear();
         thresholds.clear();
+        leaf_probs.clear();
         max_thresholds = 0;
     }
 };
@@ -918,8 +920,8 @@ public:
             tree_ = reconstruct_ao_data(root_id);
             if (tree_.cost != primal_)
                 throw std::logic_error("reconstructed incumbent changed the certified objective");
-            compile_flat_tree(tree_);
-            compute_export_stats(root);
+            const auto export_index = compute_export_stats(root);
+            compile_flat_tree(tree_, export_index);
             cache_hits_ = cache_.hits();
             cache_stores_ = cache_.stores();
             postprocessing_time_ = std::chrono::duration<double>(
@@ -950,6 +952,54 @@ public:
         if (regression_)
             throw std::invalid_argument("predict_class_indices is only available for classifiers");
         return predict_impl<py::ssize_t>(X, check_finite);
+    }
+
+    py::array_t<double> predict_proba(
+        const py::array_t<double, py::array::c_style>& X,
+        bool check_finite = true) const {
+        require_fitted();
+        if (regression_)
+            throw std::invalid_argument("predict_proba is only available for classifiers");
+        if (X.ndim() != 2 || static_cast<std::size_t>(X.shape(1)) != n_features_)
+            throw std::invalid_argument("X has invalid prediction dimensions");
+        const py::ssize_t n_rows_s = X.shape(0);
+        const auto n_rows = static_cast<std::size_t>(n_rows_s);
+        const double* x_ptr = X.data();
+        py::array_t<double> result({n_rows_s, static_cast<py::ssize_t>(n_classes_)});
+        double* out_ptr = result.mutable_data();
+        std::atomic<bool> non_finite{false};
+        const bool all_single_cut = flat_tree_.max_thresholds <= 1;
+        auto run_chunk = [&](std::size_t begin, std::size_t end) {
+            if (all_single_cut) {
+                predict_proba_chunk<true>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            } else {
+                predict_proba_chunk<false>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            }
+        };
+        {
+            py::gil_scoped_release release;
+            constexpr std::size_t kParallelPredictRows = 65536;
+            if (n_rows >= kParallelPredictRows && predict_threads_ > 1) {
+                const std::size_t n_threads = std::min(predict_threads_, n_rows / 16384);
+                const std::size_t chunk = (n_rows + n_threads - 1) / n_threads;
+                std::vector<std::thread> threads;
+                threads.reserve(n_threads - 1);
+                for (std::size_t t = 0; t + 1 < n_threads; ++t) {
+                    const std::size_t begin = t * chunk;
+                    const std::size_t end = std::min(n_rows, begin + chunk);
+                    if (begin >= end) break;
+                    threads.emplace_back([&, begin, end] { run_chunk(begin, end); });
+                }
+                const std::size_t last_begin = (n_threads - 1) * chunk;
+                if (last_begin < n_rows) run_chunk(last_begin, n_rows);
+                for (auto& th : threads) th.join();
+            } else if (n_rows > 0) {
+                run_chunk(0, n_rows);
+            }
+        }
+        if (check_finite && non_finite.load(std::memory_order_relaxed))
+            throw std::invalid_argument("X must contain only finite values");
+        return result;
     }
 
     py::list export_tree() const {
@@ -1030,13 +1080,40 @@ public:
     }
 
 private:
-    std::uint32_t compile_flat_node(const Tree& node) {
+    std::uint32_t compile_flat_node(
+        const Tree& node,
+        const std::unordered_map<const Tree*, std::size_t>& export_index) {
         if (node.feature < 0 || node.children.empty()) {
             const auto idx = static_cast<std::uint32_t>(flat_tree_.nodes.size());
             FlatNode flat;
             flat.threshold_or_pred = node.prediction;
             flat.feature = -1;
             flat.n_thresholds = 0;
+            if (!regression_ && n_classes_ > 0) {
+                flat.thresh_offset = static_cast<std::uint32_t>(flat_tree_.leaf_probs.size());
+                const auto it = export_index.find(&node);
+                std::size_t total = 0;
+                const std::vector<std::size_t>* counts = nullptr;
+                if (it != export_index.end()) {
+                    counts = &export_stats_[it->second].class_counts;
+                    for (const std::size_t c : *counts) total += c;
+                }
+                if (counts && total > 0) {
+                    const double inv_total = 1.0 / static_cast<double>(total);
+                    for (std::size_t c = 0; c < n_classes_; ++c) {
+                        flat_tree_.leaf_probs.push_back(
+                            static_cast<double>((*counts)[c]) * inv_total);
+                    }
+                } else {
+                    const auto pred = static_cast<std::size_t>(node.prediction);
+                    for (std::size_t c = 0; c < n_classes_; ++c) {
+                        flat_tree_.leaf_probs.push_back(
+                            pred < n_classes_
+                                ? (c == pred ? 1.0 : 0.0)
+                                : (1.0 / static_cast<double>(n_classes_)));
+                    }
+                }
+            }
             flat_tree_.nodes.push_back(flat);
             return idx;
         }
@@ -1049,7 +1126,7 @@ private:
         }
         const std::uint8_t split0 = node.split.empty() ? 1U : (node.split[0] & 1U);
         if (active.empty()) {
-            return compile_flat_node(node.children[split0 ? 0 : 1]);
+            return compile_flat_node(node.children[split0 ? 0 : 1], export_index);
         }
         const auto idx = static_cast<std::uint32_t>(flat_tree_.nodes.size());
         FlatNode flat;
@@ -1066,26 +1143,34 @@ private:
             flat_tree_.max_thresholds = flat.n_thresholds;
         }
         flat_tree_.nodes.push_back(flat);
-        const std::uint32_t left_idx = compile_flat_node(node.children[0]);
-        const std::uint32_t right_idx = compile_flat_node(node.children[1]);
+        const std::uint32_t left_idx = compile_flat_node(node.children[0], export_index);
+        const std::uint32_t right_idx = compile_flat_node(node.children[1], export_index);
         flat_tree_.nodes[idx].child[0] = split0 ? left_idx : right_idx;
         flat_tree_.nodes[idx].child[1] = split0 ? right_idx : left_idx;
         return idx;
     }
 
-    void compile_flat_tree(const Tree& root) {
+    void compile_flat_tree(
+        const Tree& root,
+        const std::unordered_map<const Tree*, std::size_t>& export_index) {
         flat_tree_.clear();
-        compile_flat_node(root);
+        compile_flat_node(root, export_index);
     }
 
-    void compute_export_stats(const std::vector<std::int32_t>& root_rows) {
+    std::unordered_map<const Tree*, std::size_t> compute_export_stats(
+        const std::vector<std::int32_t>& root_rows) {
         export_stats_.clear();
-        compute_export_stats_node(tree_, root_rows);
+        std::unordered_map<const Tree*, std::size_t> export_index;
+        compute_export_stats_node(tree_, root_rows, export_index);
+        return export_index;
     }
 
-    void compute_export_stats_node(const Tree& node,
-                                   const std::vector<std::int32_t>& rows) {
+    void compute_export_stats_node(
+        const Tree& node,
+        const std::vector<std::int32_t>& rows,
+        std::unordered_map<const Tree*, std::size_t>& export_index) {
         const std::size_t idx = export_stats_.size();
+        export_index.emplace(&node, idx);
         export_stats_.emplace_back();
 
         const std::size_t n = rows.size();
@@ -1157,8 +1242,8 @@ private:
             export_stats_[idx].bin_sum_y_sq = std::move(bin_sum_y_sq);
         }
 
-        compute_export_stats_node(node.children[0], left_rows);
-        compute_export_stats_node(node.children[1], right_rows);
+        compute_export_stats_node(node.children[0], left_rows, export_index);
+        compute_export_stats_node(node.children[1], right_rows, export_index);
     }
 
     void release_training_memory() noexcept {
@@ -1223,6 +1308,56 @@ private:
                 }
             }
             out_ptr[row] = static_cast<OutT>(nodes[idx].threshold_or_pred);
+        }
+    }
+
+    template <bool AllSingleCut>
+    void predict_proba_chunk(const double* __restrict x_ptr, double* __restrict out_ptr,
+                             std::size_t row_begin, std::size_t row_end,
+                             bool check_finite, std::atomic<bool>& non_finite) const {
+        const std::size_t nf = n_features_;
+        const std::size_t nc = n_classes_;
+        const FlatNode* __restrict nodes = flat_tree_.nodes.data();
+        const double* __restrict thresh = flat_tree_.thresholds.data();
+        const double* __restrict probs = flat_tree_.leaf_probs.data();
+        for (std::size_t row = row_begin; row < row_end; ++row) {
+            const double* __restrict row_ptr = x_ptr + row * nf;
+            if (check_finite) {
+                for (std::size_t feature = 0; feature < nf; ++feature) {
+                    if (!std::isfinite(row_ptr[feature])) {
+                        non_finite.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                }
+            }
+            std::uint32_t idx = 0;
+            if constexpr (AllSingleCut) {
+                while (nodes[idx].feature >= 0) {
+                    const FlatNode& node = nodes[idx];
+                    idx = node.child[row_ptr[node.feature] > node.threshold_or_pred];
+                }
+            } else {
+                while (nodes[idx].feature >= 0) {
+                    const FlatNode& node = nodes[idx];
+                    const double val = row_ptr[node.feature];
+                    const std::uint32_t k = node.n_thresholds;
+                    std::size_t bin;
+                    if (k == 1) {
+                        bin = static_cast<std::size_t>(val > node.threshold_or_pred);
+                    } else if (k <= 8) {
+                        const double* __restrict t = thresh + node.thresh_offset;
+                        bin = 0;
+                        for (std::uint32_t i = 0; i < k; ++i) bin += (val > t[i]);
+                    } else {
+                        const double* __restrict t = thresh + node.thresh_offset;
+                        bin = static_cast<std::size_t>(std::lower_bound(t, t + k, val) - t);
+                    }
+                    idx = node.child[bin & 1U];
+                }
+            }
+            const double* __restrict leaf_p = probs + nodes[idx].thresh_offset;
+            double* __restrict dst = out_ptr + row * nc;
+            for (std::size_t c = 0; c < nc; ++c) dst[c] = leaf_p[c];
         }
     }
 
@@ -5622,6 +5757,8 @@ PYBIND11_MODULE(_literati, module) {
              py::arg("n_jobs"), py::arg("univariate_discretizer") = false)
         .def("predict", &LeafEngine::predict, py::arg("X"), py::arg("check_finite") = true)
         .def("predict_class_indices", &LeafEngine::predict_class_indices,
+             py::arg("X"), py::arg("check_finite") = true)
+        .def("predict_proba", &LeafEngine::predict_proba,
              py::arg("X"), py::arg("check_finite") = true)
         .def("export_tree", &LeafEngine::export_tree)
         .def("tree_export", &LeafEngine::tree_export)
