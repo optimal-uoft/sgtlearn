@@ -105,7 +105,7 @@ def test_plot_tree_label_all_adds_metadata(fitted_classifier):
     text_artists = [a for a in artists if hasattr(a, "get_text")]
     texts = [t.get_text() for t in text_artists]
     assert any("n = " in t for t in texts)
-    assert any("gini = " in t for t in texts)
+    assert any("entropy = " in t for t in texts)
     plt.close("all")
 
 

@@ -23,7 +23,7 @@ At a Glance
      - Greedy top-down, then alternating local optimization
      - Anytime globally optimal AO* search with primal/dual bounds
    * - Best shape complexity
-     - High-switchpoint shape functions (default up to 32 bins via ``inner_max_leaf_nodes=32``)
+     - High-switchpoint shape functions (default up to 8 bins via ``inner_max_leaf_nodes=8``)
      - High-switchpoint shape functions (refines fitted node shapes and leaves jointly)
      - Low-switchpoint shape functions (``max_order`` around 2–3 change points per node)
    * - Runtime profile

@@ -50,12 +50,14 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
     std::mt19937_64 &rng,
     const std::vector<size_t> &classesPerOutput, size_t nOutputs,
     const arma::Mat<float> *ysub, const arma::Row<float> *wsub,
-    size_t xSubCols, bool hasNanRoutingBin) {
+    size_t xSubCols, bool hasNanRoutingBin, double rootTotalWeight) {
   auto &stats = disc.leafStats();
   auto &weights = disc.leafNodeWeights();
   const auto &sizes = disc.leafNumSamples();
   const size_t numBins = stats.size();
   const double totalWeight = std::accumulate(weights.begin(), weights.end(), 0.0);
+  const double weightDenom = rootTotalWeight > 0.0 ? rootTotalWeight : totalWeight;
+  const double weightScale = weightDenom > 0.0 ? totalWeight / weightDenom : 0.0;
   constexpr double eps = std::numeric_limits<double>::epsilon();
   std::vector<std::vector<std::vector<float>>> maeLeafYsStorage;
   std::vector<std::vector<float>> maeLeafWsStorage;
@@ -114,7 +116,7 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
       return;
     auto &result = search.byArity[occupied];
     const double impurity = objective.objective() / nOutputs;
-    const double gain = totalWeight * (parentImp - impurity);
+    const double gain = weightScale * (parentImp - impurity);
     const double score = gain - outerParams.minGainSplit -
         outerParams.branchingPenalty * static_cast<double>(occupied - 2);
     if (!std::isfinite(gain) || gain <= eps)
@@ -243,7 +245,7 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
       result.partitionWeights = aggregate->aggregatedPartitionWeights();
     }
     result.childImpurity = objective->objective() / nOutputs;
-    result.impurityDecrease = totalWeight * (parentImp - result.childImpurity);
+    result.impurityDecrease = weightScale * (parentImp - result.childImpurity);
     result.regularizedGain = result.impurityDecrease - outerParams.minGainSplit -
         outerParams.branchingPenalty * static_cast<double>(result.chosenK - 2);
     result.found = std::isfinite(result.impurityDecrease) && result.impurityDecrease > eps;

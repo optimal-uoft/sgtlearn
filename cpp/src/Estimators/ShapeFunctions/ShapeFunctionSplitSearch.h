@@ -29,7 +29,7 @@ struct ShapeBranchAssignmentSearchResult {
   /** Regression MSE: nested ``[partition][output][Σw·y, Σw·y²]``. */
   std::vector<std::vector<std::vector<double>>> partitionAggStats;
   std::vector<double> partitionWeights;
-  /** Total sample-mass-weighted, output-averaged raw impurity decrease. */
+  /** Root-weight-normalized, output-averaged raw impurity decrease (W_node / W_root * ΔH). */
   double impurityDecrease = 0.0;
   double childImpurity = 0.0;
   bool found = false;
@@ -120,7 +120,8 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
     std::mt19937_64 &rng,
     const std::vector<size_t> &classesPerOutput = {}, size_t nOutputs = 1,
     const arma::Mat<float> *ysub = nullptr, const arma::Row<float> *wsub = nullptr,
-    size_t xSubCols = 0, bool hasNanRoutingBin = true);
+    size_t xSubCols = 0, bool hasNanRoutingBin = true,
+    double rootTotalWeight = 0.0);
 
 std::vector<std::vector<size_t>>
 routeSamplesToPartitions(const ShapeFunctionNode &parent);

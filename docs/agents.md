@@ -77,7 +77,7 @@ Best practices for Literati:
 Use `sgtlearn.tune` instead of hand-rolling search spaces:
 
 - **ShapeCART / RandomSGForest**: `suggested_params(use_bivariate=False)` returns sklearn grids for `GridSearchCV` / `RandomizedSearchCV`; `suggest_params(trial, use_bivariate=False)` returns kwargs for an Optuna `Trial` or `FixedTrial`. Both search `inner_discretizer` (`"multivariate"` / `"univariate"`), depth, leaf limits, and penalties.
-- **Literati**: `suggested_literati_params()` returns sklearn grids (split by `lambda_` so every combination satisfies `alpha_ <= lambda_`); `suggest_literati_params(trial)` samples kwargs for Optuna (enforcing `1e-5 <= alpha_ <= lambda_` via per-order `alpha_ratio_order_{2,3}`). Set resource limits (`time_limit`, `max_iter`, `memory_limit`, `n_jobs`) directly on the estimator.
+- **Literati**: `suggested_literati_params()` returns sklearn grids (split by `lambda_` so every combination satisfies `0 <= alpha_ <= lambda_`); `suggest_literati_params(trial)` samples kwargs for Optuna (enforcing `1e-6 <= alpha_ <= lambda_` via per-order `alpha_ratio_order_{2,3}`). Both use `inner_discretizer="multivariate"`. Set resource limits (`time_limit`, `max_iter`, `memory_limit`, `n_jobs`) directly on the estimator.
 - **TAO refinement**: `fit()` runs ShapeCART only. Call `TAO_refine(model, X_train, y_train, n_runs=10)` explicitly after fitting.
 
 See the [hyperparameter tuning tutorial](tutorials/hyperparameter-tuning.ipynb) for worked sklearn and Optuna examples.
@@ -106,7 +106,7 @@ Use the same CV folds and metric across candidates. Time one representative fit 
 
 | Import | Purpose |
 | --- | --- |
-| `sgtlearn.SGTClassifier`, `SGTRegressor` | ShapeCART classifier and regressor (`inner_discretizer="multivariate"` default, `inner_max_leaf_nodes=32`). |
+| `sgtlearn.SGTClassifier`, `SGTRegressor` | ShapeCART classifier and regressor (`inner_discretizer="multivariate"` default, `inner_max_leaf_nodes=8`). |
 | `sgtlearn.RandomSGForestClassifier`, `RandomSGForestRegressor` | Bootstrap ensembles of SGTs. |
 | `sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor` | Anytime optimal SGTs with primal/dual bounds (`is_solved()`, `root_primal`, `root_dual`). |
 | `sgtlearn.TAO_refine` / `sgtlearn.tao.TAO_refine` | In-place post-fit TAO refinement for ShapeCART trees and forests. |

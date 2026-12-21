@@ -1,4 +1,4 @@
-"""Observable consequences of total-mass outer split scoring and penalty/inner defaults."""
+"""Observable consequences of root-weight-normalized outer split scoring and penalties."""
 
 import numpy as np
 import pytest
@@ -16,24 +16,25 @@ from tests.constants import algorithm_params
 @pytest.mark.parametrize(
     "criterion", ["gini", "entropy", "squared_error", "absolute_error"]
 )
-def test_sample_mass_scales_gain_but_not_growth_cost(criterion, monkeypatch):
+def test_outer_growth_cost_is_invariant_to_uniform_sample_weight_scaling(criterion, monkeypatch):
     monkeypatch.setenv("SGTLEARN_MAE_CD", "1")
     X = np.array([[0.0], [0.0], [1.0], [1.0]])
     y = np.array([0, 0, 1, 1])
     estimator = SGTClassifier if criterion in {"gini", "entropy"} else SGTRegressor
-    # Regression targets become -1/+1, giving total gain 4 for MSE and MAE.
-    gain = {"gini": 2.0, "entropy": 4.0, "squared_error": 4.0, "absolute_error": 4.0}[
+    # Normalized root gain is independent of uniform sample_weight scaling.
+    gain = {"gini": 0.5, "entropy": 1.0, "squared_error": 1.0, "absolute_error": 1.0}[
         criterion
     ]
-    for mass, expected_nodes in [(1.0, 1), (4.0, 3)]:
-        model = estimator(
-            **algorithm_params(criterion=criterion,
-            max_depth=1,
-            min_impurity_decrease=1.5 * gain,
-            inner_max_depth=1,
-            inner_max_leaf_nodes=2,
-        )).fit(X, y, sample_weight=np.full(4, mass))
-        assert model.tree_export()["num_nodes"] == expected_nodes
+    for mass in (1.0, 4.0, 1000.0):
+        for factor, expected_nodes in [(0.5, 3), (1.5, 1)]:
+            model = estimator(
+                **algorithm_params(criterion=criterion,
+                max_depth=1,
+                min_impurity_decrease=factor * gain,
+                inner_max_depth=1,
+                inner_max_leaf_nodes=2,
+            )).fit(X, y, sample_weight=np.full(4, mass))
+            assert model.tree_export()["num_nodes"] == expected_nodes
 
 
 @pytest.mark.parametrize("estimator", [SGTClassifier, SGTRegressor])
@@ -95,7 +96,7 @@ def test_outer_scores_average_outputs_and_preserve_uniform_output_replication(
     # Feature 0 perfectly predicts y but gives no gain on the second target.
     two_targets = np.column_stack([y, [0, 1, 0, 1]])
     weights = np.array([1.0, 2.0, 1.0, 2.0])
-    gain = {"gini": 3.0, "entropy": 6.0, "squared_error": 6.0, "absolute_error": 6.0}[
+    gain = {"gini": 0.5, "entropy": 1.0, "squared_error": 1.0, "absolute_error": 1.0}[
         criterion
     ]
     second_entropy = -(np.log2(1 / 3) / 3 + 2 * np.log2(2 / 3) / 3)
@@ -126,23 +127,31 @@ def test_outer_scores_average_outputs_and_preserve_uniform_output_replication(
 
 
 @pytest.mark.parametrize(
-    "estimator,gamma", [(SGTClassifier, 1.25), (SGTRegressor, 0.625 / 0.1875)]
+    "estimator,low_gamma,high_gamma",
+    [
+        (SGTClassifier, 0.2, 0.3),
+        (SGTRegressor, 0.5, 0.8),
+    ],
 )
-def test_pair_cost_is_constant_total_loss_and_charged_once(estimator, gamma):
+def test_pair_cost_is_normalized_and_weight_scale_invariant(
+    estimator, low_gamma, high_gamma
+):
     X = np.array([[0, 0], [0, 1], [1, 0], [1, 1]], dtype=float)
     y = np.array([0, 1, 1, 1])
-    # OR gives total Gini gain .5 univariately and 1.5 as a pair (MSE half).
-    for weight, pair_expected in [(1.0, False), (4.0, True)]:
-        model = estimator(
-            **algorithm_params(max_depth=1,
-            pairwise_candidates=1,
-            pairwise_penalty=gamma,
-            inner_max_depth=2,
-            inner_max_leaf_nodes=4,
-        )).fit(X, y, sample_weight=np.full(4, weight))
-        assert (
-            model.tree_export()["nodes"][0].get("routing_kind") == "pair"
-        ) == pair_expected
+    # OR gives normalized Gini gain 0.125 univariately and 0.375 as a pair (diff 0.25).
+    criterion = "gini" if estimator is SGTClassifier else "squared_error"
+    for weight in (1.0, 4.0):
+        for gamma, pair_expected in [(low_gamma, True), (high_gamma, False)]:
+            model = estimator(
+                **algorithm_params(criterion=criterion, max_depth=1,
+                pairwise_candidates=1,
+                pairwise_penalty=gamma,
+                inner_max_depth=2,
+                inner_max_leaf_nodes=4,
+            )).fit(X, y, sample_weight=np.full(4, weight))
+            assert (
+                model.tree_export()["nodes"][0].get("routing_kind") == "pair"
+            ) == pair_expected
 
 
 @pytest.mark.parametrize(

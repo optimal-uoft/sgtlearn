@@ -10,20 +10,20 @@ from tests.constants import algorithm_params
 def test_or_pair_survives_unprofitable_univariate_growth():
     X = np.array([[0., 0.], [0., 1.], [1., 0.], [1., 1.]])
     y = np.array([0, 1, 1, 1])
-    # Each feature improves total Gini by 0.5; the pair improves it by 1.5.
+    # Each feature improves normalized Gini by 0.125; the pair improves it by 0.375.
     model = SGTClassifier(
-        **algorithm_params(max_depth=1, inner_max_depth=2, inner_max_leaf_nodes=4,
-        min_impurity_decrease=0.8, pairwise_candidates=1,
+        **algorithm_params(criterion="gini", max_depth=1, inner_max_depth=2, inner_max_leaf_nodes=4,
+        min_impurity_decrease=0.2, pairwise_candidates=1,
     )).fit(X, y)
     assert model.tree_export()["nodes"][0]["features"] == [0, 1]
     np.testing.assert_array_equal(model.predict(X), y)
 
 
 @pytest.mark.parametrize("estimator,criterion,alpha", [
-    (SGTClassifier, "gini", 0.8),
-    (SGTClassifier, "entropy", 1.5),
-    (SGTRegressor, "squared_error", 0.5),
-    (SGTRegressor, "absolute_error", 1.5),
+    (SGTClassifier, "gini", 0.8 / 6.0),
+    (SGTClassifier, "entropy", 1.5 / 6.0),
+    (SGTRegressor, "squared_error", 0.5 / 6.0),
+    (SGTRegressor, "absolute_error", 1.5 / 6.0),
 ])
 @pytest.mark.parametrize("outputs", [1, 2])
 def test_weighted_pair_screening_is_independent_of_growth_costs(

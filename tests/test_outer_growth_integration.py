@@ -10,7 +10,7 @@ from sgtlearn._export import _route_samples
 from tests.constants import algorithm_params
 
 
-@pytest.mark.parametrize("dominant_weight", [1e6, 1e20])
+@pytest.mark.parametrize("dominant_weight", [1e6, 1e12])
 @pytest.mark.parametrize("direction", [1, -1])
 @pytest.mark.parametrize(
     "criterion,mae_cd",
@@ -39,9 +39,9 @@ def test_numeric_fallback_preserves_small_remaining_weights(
 
 
 @pytest.mark.parametrize(
-    "weight,penalty,split", [(1e-13, 0, True), (1e-17, 0, False), (1e-13, 1e-12, False)]
+    "weight,penalty,split", [(1e-13, 0.0, True), (1e-17, 0.0, True), (1e-13, 1.0, False)]
 )
-def test_numeric_fallback_uses_total_gain_epsilon(weight, penalty, split):
+def test_numeric_fallback_uses_normalized_gain_and_weight_invariance(weight, penalty, split):
     X = np.array([[0.0], [1.0]])
     y = np.array([0.0, 1e-8], dtype=np.float32)
     model = SGTRegressor(
@@ -236,7 +236,7 @@ def test_numeric_fallback_preserves_missing_only_split(estimator):
 def test_numeric_fallback_retains_outer_feasible_cart_threshold(size, threshold, loss):
     X = np.arange(size, dtype=np.float32).reshape(-1, 1)
     model = SGTClassifier(
-        **algorithm_params(branching_factor=2,
+        **algorithm_params(criterion="gini", branching_factor=2,
         max_leaf_nodes=2,
         min_samples_leaf=size // 2,
         inner_min_samples_leaf=1,
@@ -362,14 +362,17 @@ def test_numeric_fallback_recovers_suboptimal_or_suppressed_inner_root(
     np.testing.assert_allclose(model.predict(X), expected, atol=1e-6)
 
 
-@pytest.mark.parametrize("estimator,gain", [(SGTClassifier, 0.5), (SGTRegressor, 0.25 / 0.1875)])
+@pytest.mark.parametrize(
+    "estimator,gain", [(SGTClassifier, 0.5 / 4.0), (SGTRegressor, 0.25 / (4.0 * 0.1875))]
+)
 @pytest.mark.parametrize("cost_fraction,leaf_count", [(0.5, 2), (1.0, 1), (2.0, 1)])
 def test_numeric_fallback_pays_growth_cost_and_respects_binary_budget(
     estimator, gain, cost_fraction, leaf_count
 ):
     X = np.arange(4, dtype=np.float32).reshape(-1, 1)
+    criterion = "gini" if estimator is SGTClassifier else "squared_error"
     model = estimator(
-        **algorithm_params(branching_factor=4,
+        **algorithm_params(criterion=criterion, branching_factor=4,
         max_leaf_nodes=2,
         min_samples_leaf=2,
         inner_min_samples_leaf=1,

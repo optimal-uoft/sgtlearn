@@ -271,6 +271,7 @@ protected:
   OuterTreeBuilder outerTreeBuilder_;
   size_t nOutputs_ = 1;
   arma::Row<float> fitSampleWeights_;
+  double rootTotalWeight_ = 0.0;
 
   std::vector<ShapeFunctionNode> nodes_;
   std::vector<std::vector<size_t>> childIndices_;

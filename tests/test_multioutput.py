@@ -80,13 +80,13 @@ def test_native_and_public_arrays_flatten_only_one_output() -> None:
 
 
 @pytest.mark.parametrize("n_outputs", [1, 2])
-@pytest.mark.parametrize(("penalty", "splits"), [(3.9, True), (4.1, False)])
+@pytest.mark.parametrize(("penalty", "splits"), [(0.95, True), (1.05, False)])
 def test_regressor_min_impurity_decrease_uses_output_mean(
     n_outputs: int, penalty: float, splits: bool
 ) -> None:
-    """Duplicating a standardized target keeps gain at 4; a sum doubles it."""
+    """Duplicating a standardized target keeps normalized gain at 1.0; a sum doubles it."""
     X = np.arange(4.0)[:, None]
-    y = np.array([0.0, 0.0, 1.0, 1.0])  # standardized gain: 4 * 1 - 0 = 4
+    y = np.array([0.0, 0.0, 1.0, 1.0])  # normalized standardized gain: 1.0 - 0.0 = 1.0
     target = np.column_stack([y] * n_outputs) if n_outputs > 1 else y
     model = SGTRegressor(
         **algorithm_params(max_leaf_nodes=2, min_impurity_decrease=penalty, random_state=0

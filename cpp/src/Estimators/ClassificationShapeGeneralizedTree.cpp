@@ -216,7 +216,8 @@ void ClassificationShapeGeneralizedTree::fit(
               searchShapeBranchAssignmentFromDiscretizer(
                   *disc, criterion_, parentImp, maxPartitions, outerParams_,
                   cdParams_, rng_,
-                  classesPerOutput_, nOutputs_);
+                  classesPerOutput_, nOutputs_,
+                  nullptr, nullptr, 0, true, rootTotalWeight_);
           retainShapeBranchingCandidates(featureSearch, candidates, {logicalIdx},
               xSubCols, feature.indices, disc, 0.0, applyTaskFields);
           auto featureBest = featureSearch.rawBest;
@@ -250,7 +251,8 @@ void ClassificationShapeGeneralizedTree::fit(
             auto fallbackSearch = searchShapeBranchAssignmentFromDiscretizer(
                 *fallback, criterion_, parentImp, 2, outerParams_, noRefinement,
                 feature.type == FeatureType::Continuous ? fallbackRng : rng_,
-                classesPerOutput_, nOutputs_);
+                classesPerOutput_, nOutputs_,
+                nullptr, nullptr, 0, true, rootTotalWeight_);
             retainShapeBranchingCandidates(fallbackSearch, candidates, {logicalIdx},
                 xSubCols, feature.indices, fallback, 0.0, applyTaskFields);
             const auto &fallbackBest = fallbackSearch.rawBest;
@@ -317,7 +319,8 @@ void ClassificationShapeGeneralizedTree::fit(
                     *pairDisc, criterion_, parentImp, maxPartitions,
                     outerParams_, cdParams_, rng_,
                     classesPerOutput_, nOutputs_,
-                    nullptr, nullptr, 0, /*hasNanRoutingBin=*/false);
+                    nullptr, nullptr, 0, /*hasNanRoutingBin=*/false,
+                    rootTotalWeight_);
             retainShapeBranchingCandidates(pairSearch, candidates,
                 {pair.first, pair.second}, xSubCols, rawFeatures, pairDisc,
                 pairwisePenalty_, applyTaskFields);

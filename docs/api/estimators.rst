@@ -20,7 +20,7 @@ Inner discretization
 
 Each continuous feature is discretized into shape-function bins at each node
 according to ``inner_discretizer`` (default ``"multivariate"``) and
-``inner_max_leaf_nodes`` (default ``32``), along with ``inner_max_depth``,
+``inner_max_leaf_nodes`` (default ``8``), along with ``inner_max_depth``,
 ``inner_min_samples_leaf``, and ``inner_min_impurity_decrease``:
 
 * ``"multivariate"`` (default) — selects candidate thresholds jointly across
@@ -51,18 +51,20 @@ columns does not scale the data term. Return shapes match scikit-learn:
 Regularized outer growth
 ------------------------
 
-Outer growth is always best-first and ranks candidates by sample-mass-weighted,
-output-averaged impurity improvement. For an actual ``k``-child split with node
-weight sum ``W_p`` and child weight sums ``W_c``:
+Outer growth is always best-first and ranks candidates by root-weight-normalized,
+output-averaged impurity improvement (matching ``scikit-learn``). For an actual
+``k``-child split with total root weight ``W_root``, node weight sum ``W_p``,
+and child weight sums ``W_c``:
 
 .. math::
 
-   W_p H_p - \sum_c W_c H_c - \alpha - \lambda(k - 2) - \gamma I_{\text{pair}}
+   \frac{W_p H_p - \sum_c W_c H_c}{W_{\text{root}}} - \alpha - \lambda(k - 2) - \gamma I_{\text{pair}}
 
 where ``alpha`` is ``min_impurity_decrease``, ``lambda`` is
 ``branching_penalty`` (default ``0.0``; distinct from TAO's ``lambda_``), and
-``gamma`` is ``pairwise_penalty``. Penalties are constant costs subtracted once
-(not scaled by sample mass). Only finite scores strictly greater than double
+``gamma`` is ``pairwise_penalty``. Because the gain is normalized by
+``W_root``, all three outer penalties are invariant to dataset size and uniform
+rescaling of ``sample_weight``. Only finite scores strictly greater than double
 machine epsilon are accepted.
 
 ``max_leaf_nodes`` is a strict leaf budget: an actual ``k``-child split

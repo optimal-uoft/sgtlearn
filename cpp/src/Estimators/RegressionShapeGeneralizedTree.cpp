@@ -345,7 +345,7 @@ void RegressionShapeGeneralizedTree::fit(
                                                                  : nullptr,
                   criterion_ == LearningCriterion::AbsoluteError ? &wsub
                                                                    : nullptr,
-                  xSubCols);
+                  xSubCols, true, rootTotalWeight_);
           retainShapeBranchingCandidates(featureSearch, candidates, {logicalIdx},
               xSubCols, feature.indices, disc, 0.0, applyTaskFields);
           auto featureBest = featureSearch.rawBest;
@@ -380,7 +380,7 @@ void RegressionShapeGeneralizedTree::fit(
                 {}, nOutputs_,
                 criterion_ == LearningCriterion::AbsoluteError ? &ysub : nullptr,
                 criterion_ == LearningCriterion::AbsoluteError ? &wsub : nullptr,
-                xSubCols);
+                xSubCols, true, rootTotalWeight_);
             retainShapeBranchingCandidates(fallbackSearch, candidates, {logicalIdx},
                 xSubCols, feature.indices, fallback, 0.0, applyTaskFields);
             const auto &fallbackBest = fallbackSearch.rawBest;
@@ -431,7 +431,7 @@ void RegressionShapeGeneralizedTree::fit(
                     /*classesPerOutput=*/{}, nOutputs_,
                     criterion_ == LearningCriterion::AbsoluteError ? &ysub : nullptr,
                     criterion_ == LearningCriterion::AbsoluteError ? &wsub : nullptr,
-                    xSubCols, /*hasNanRoutingBin=*/false);
+                    xSubCols, /*hasNanRoutingBin=*/false, rootTotalWeight_);
             retainShapeBranchingCandidates(pairSearch, candidates,
                 {pair.first, pair.second}, xSubCols, rawFeatures, pairDisc,
                 pairwisePenalty_, applyTaskFields);

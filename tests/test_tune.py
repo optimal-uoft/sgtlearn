@@ -68,6 +68,12 @@ def test_sklearn_search_fits_and_refits(randomized, regression, use_bivariate):
     assert ternary["branching_factor"] == [3]
     assert len(ternary["branching_penalty"]) > 1
     for grid in space:
+        assert grid["max_depth"] == [2, 4, 6, 8, 10]
+        assert grid["inner_max_leaf_nodes"] == [2, 3, 4, 8, 16]
+        assert grid["min_samples_leaf"] == [1, 4, 16, 32, 64]
+        assert grid["inner_min_samples_leaf"] == [2, 8, 16, 32, 64]
+        assert grid["min_impurity_decrease"] == [0.0, 1e-4, 1e-3, 5e-3, 1e-2]
+        assert grid["inner_min_impurity_decrease"] == [0.0, 0.01, 0.05, 0.1, 0.25]
         assert grid["inner_discretizer"] == ["multivariate", "univariate"]
         assert "num_partitions" not in grid
         assert not any(key.startswith("tao_") for key in grid)
@@ -76,7 +82,7 @@ def test_sklearn_search_fits_and_refits(randomized, regression, use_bivariate):
     model = SGTRegressor() if regression else SGTClassifier()
     if randomized:
         search = RandomizedSearchCV(
-            model, space, n_iter=2, cv=2, random_state=42, error_score="raise"
+            model, space, n_iter=2, cv=2, random_state=1, error_score="raise"
         )
     else:
         # Exercise exhaustive search on a small slice, not the whole product.
@@ -105,7 +111,10 @@ def test_suggestions_reconstruct_from_stored_trial_params(
     assert not any(key.startswith("tao_") for key in params)
     assert ("pairwise_candidates" in trial.params) == use_bivariate
     assert ("pairwise_penalty" in trial.params) == use_bivariate
-    assert 4 <= params["max_depth"] <= 10
+    assert 2 <= params["max_depth"] <= 10
+    assert 2 <= params["inner_max_leaf_nodes"] <= 16
+    assert 1 <= params["min_samples_leaf"] <= 64
+    assert 2 <= params["inner_min_samples_leaf"] <= 64
     assert "max_features" not in params
     assert "criterion" not in params
 
@@ -168,32 +177,42 @@ _LITERATI_RESOURCE_KEYS = {
 }
 
 
-_LITERATI_PENALTY_VALUES = [1e-5, 1e-4, 1e-3, 1e-2]
-_LITERATI_N_CANDIDATES_TUPLES = [(4, 4), (8, 4), (8, 8), (16, 8), (16, 16)]
+_LITERATI_LAMBDA_VALUES = [
+    0.0,
+    1e-6,
+    5e-5,
+    2.5e-4,
+    5e-4,
+    1e-3,
+    2.5e-3,
+    5e-3,
+    1e-2,
+]
+_LITERATI_N_CANDIDATES_TUPLES = [(4, 4), (8, 8), (16, 8), (16, 16)]
 
 
 @pytest.mark.parametrize("randomized", [False, True])
 @pytest.mark.parametrize("regression", [False, True])
 def test_literati_sklearn_search_fits_and_refits(randomized, regression):
     space = suggested_literati_params()
-    assert len(space) == len(_LITERATI_PENALTY_VALUES)
-    for grid, lam in zip(space, _LITERATI_PENALTY_VALUES, strict=True):
+    assert len(space) == len(_LITERATI_LAMBDA_VALUES)
+    for grid, lam in zip(space, _LITERATI_LAMBDA_VALUES, strict=True):
         assert grid["max_depth"] == [2, 3, 4, 5, 6]
         assert grid["max_order"] == [2, 3]
         assert grid["lambda_"] == [lam]
-        assert grid["alpha_"] == [a for a in _LITERATI_PENALTY_VALUES if a <= lam]
+        assert grid["alpha_"] == ([0.0] if lam == 0.0 else [0.0, lam])
         assert grid["n_candidates_list"] == _LITERATI_N_CANDIDATES_TUPLES
-        assert grid["inner_discretizer"] == ["multivariate", "univariate"]
+        assert grid["inner_discretizer"] == ["multivariate"]
         assert _LITERATI_RESOURCE_KEYS.isdisjoint(grid)
     for combo in ParameterGrid(space):
-        assert 1e-5 <= combo["alpha_"] <= combo["lambda_"] <= 1e-2
+        assert 0.0 <= combo["alpha_"] <= combo["lambda_"] <= 1e-2
     X = np.arange(80.0).reshape(40, 2)
     y = np.sin(X[:, 0]) if regression else (X[:, 0] > 40).astype(int)
     model_type = LiteratiRegressor if regression else LiteratiClassifier
     model = model_type(time_limit=5.0, n_jobs=1)
     if randomized:
         search = RandomizedSearchCV(
-            model, space, n_iter=2, cv=2, random_state=42, error_score="raise"
+            model, space, n_iter=2, cv=2, random_state=1, error_score="raise"
         )
     else:
         small_grids = [
@@ -217,11 +236,11 @@ def test_literati_suggestions_reconstruct_and_emit_no_warnings(optuna):
             )
             assert 2 <= params["max_depth"] <= 6
             assert params["max_order"] in (2, 3)
-            assert 1e-5 <= params["lambda_"] <= 1e-2
-            assert 1e-5 <= params["alpha_"] <= params["lambda_"]
+            assert 1e-6 <= params["lambda_"] <= 1e-2
+            assert 1e-6 <= params["alpha_"] <= params["lambda_"]
             assert params["n_candidates_list"] in _LITERATI_N_CANDIDATES_TUPLES
             assert isinstance(trial.params["n_candidates_list"], str)
-            assert params["inner_discretizer"] in ("multivariate", "univariate")
+            assert params["inner_discretizer"] == "multivariate"
             active_ratio = f"alpha_ratio_order_{params['max_order']}"
             inactive_ratio = f"alpha_ratio_order_{5 - params['max_order']}"
             assert active_ratio in trial.params
@@ -254,5 +273,5 @@ def test_literati_per_order_alpha_ratio_sampling(optuna, max_order):
     assert params["max_order"] == max_order
     assert f"alpha_ratio_order_{max_order}" in trial.params
     assert f"alpha_ratio_order_{5 - max_order}" not in trial.params
-    assert 1e-5 <= params["alpha_"] <= params["lambda_"] <= 1e-2
+    assert 1e-6 <= params["alpha_"] <= params["lambda_"] <= 1e-2
     assert params == suggest_literati_params(optuna.trial.FixedTrial(trial.params))

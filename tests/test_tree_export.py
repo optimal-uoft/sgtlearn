@@ -46,7 +46,7 @@ def test_classifier_export_top_level_keys():
                        "num_classes", "criterion", "nodes"}
     assert tr["num_partitions"] == 2
     assert tr["num_classes"] == [2]
-    assert tr["criterion"] == "gini"
+    assert tr["criterion"] == "entropy"
     assert tr["num_nodes"] == len(tr["nodes"])
     assert tr["nodes"][tr["root_index"]]["depth"] == 0
 

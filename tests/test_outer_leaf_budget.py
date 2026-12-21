@@ -42,7 +42,7 @@ def _competing_nodes(errors):
 def test_shrinking_budget_changes_router_and_reorders_competing_nodes(errors, expanded_group):
     X, y = _competing_nodes(errors)
     model = SGTClassifier(
-        **algorithm_params(branching_factor=3, max_leaf_nodes=6, max_depth=2,
+        **algorithm_params(criterion="gini", branching_factor=3, max_leaf_nodes=6, max_depth=2,
         inner_max_depth=3, inner_max_leaf_nodes=8,
     )).fit(X, y)
     nodes = model.tree_export()["nodes"]
