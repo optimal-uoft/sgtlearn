@@ -18,6 +18,7 @@
 - [Forests tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/forests.html): Compare a single SGT, an SG forest, and a CART forest.
 - [Categorical features](https://sgtlearn.readthedocs.io/en/latest/tutorials/categorical-features.html): Group one-hot columns into logical features with `feature_dict`.
 - [TAO tutorial](https://sgtlearn.readthedocs.io/en/latest/tutorials/tao.html): Explicit post-fit `TAO_refine` on trees and forests.
+- [Distilling tabular foundation models](https://sgtlearn.readthedocs.io/en/latest/tutorials/distilling-tabular-foundation-models.html): Native soft-probability fitting (`fit(X, y=None, y_probs=...)`) to distill tabular foundation models (e.g., TabICLv2, TabPFN, Kumo-Tabular) into an interpretable `SGTClassifier`.
 - [Roadmap](https://sgtlearn.readthedocs.io/en/latest/roadmap.html): Implemented and planned features.
 
 ## Recommended tuning spaces (`sgtlearn.tune`)

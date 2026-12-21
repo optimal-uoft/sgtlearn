@@ -23,12 +23,14 @@
 
 #include <algorithm>
 #include <armadillo>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -109,6 +111,26 @@ ClassificationShapeGeneralizedTree::fillLeafHistogram(
   return counts;
 }
 
+std::vector<std::vector<double>>
+ClassificationShapeGeneralizedTree::fillLeafHistogram(
+    ShapeFunctionNode &node, const arma::mat &yProbs,
+    const std::vector<size_t> &outputOffsets) const {
+  auto counts = makeEmptyHistogram();
+  for (arma::uword i = 0; i < node.sampleIndices.n_elem; ++i) {
+    const size_t si = static_cast<size_t>(node.sampleIndices(i));
+    const double w = static_cast<double>(fitSampleWeights_(si));
+    const double *pCol = yProbs.colptr(static_cast<arma::uword>(si));
+    for (size_t o = 0; o < nOutputs_; ++o) {
+      const size_t K = classesPerOutput_[o];
+      const double *pOut = pCol + outputOffsets[o];
+      double *dst = counts[o].data();
+      for (size_t c = 0; c < K; ++c)
+        dst[c] += w * pOut[c];
+    }
+  }
+  return counts;
+}
+
 void ClassificationShapeGeneralizedTree::fit(
     const arma::fmat &X, const arma::Mat<size_t> &y,
     const arma::Row<float> &sampleWeights,
@@ -125,15 +147,74 @@ void ClassificationShapeGeneralizedTree::fit(
         throw std::invalid_argument(
             "ClassificationShapeGeneralizedTree::fit: label >= numClasses");
 
+  fitImpl(root, X, y, {});
+}
+
+void ClassificationShapeGeneralizedTree::fit(
+    const arma::fmat &X, const arma::mat &yProbs,
+    const arma::Row<float> &sampleWeights,
+    const std::vector<FeatureInfo> &features) {
+  constexpr const char *kCaller = "ClassificationShapeGeneralizedTree::fit";
+  const size_t nOutputs = numClasses_.size();
+  ShapeFunctionNode root = prepareFitState(
+      X, yProbs.n_cols, nOutputs, sampleWeights, features, kCaller);
+
+  resolveOutputLayout(nOutputs);
+
+  std::vector<size_t> outputOffsets(nOutputs_, 0);
+  size_t totalClasses = 0;
+  for (size_t o = 0; o < nOutputs_; ++o) {
+    outputOffsets[o] = totalClasses;
+    totalClasses += classesPerOutput_[o];
+  }
+  if (yProbs.n_rows != totalClasses)
+    throw std::invalid_argument(
+        "ClassificationShapeGeneralizedTree::fit: yProbs.n_rows must equal "
+        "sum(numClasses)");
+
+  for (arma::uword j = 0; j < yProbs.n_cols; ++j) {
+    const double *pCol = yProbs.colptr(j);
+    for (size_t o = 0; o < nOutputs_; ++o) {
+      const size_t K = classesPerOutput_[o];
+      const double *pOut = pCol + outputOffsets[o];
+      double rowSum = 0.0;
+      for (size_t c = 0; c < K; ++c) {
+        const double v = pOut[c];
+        if (!std::isfinite(v) || v < 0.0)
+          throw std::invalid_argument(
+              "ClassificationShapeGeneralizedTree::fit: yProbs must be finite "
+              "and non-negative");
+        rowSum += v;
+      }
+      if (std::fabs(rowSum - 1.0) > 1e-4)
+        throw std::invalid_argument(
+            "ClassificationShapeGeneralizedTree::fit: each output row of "
+            "yProbs must sum to 1");
+    }
+  }
+
+  fitImpl(root, X, yProbs, outputOffsets);
+}
+
+template <typename TargetMat>
+void ClassificationShapeGeneralizedTree::fitImpl(
+    ShapeFunctionNode &root, const arma::fmat &X, const TargetMat &yTarget,
+    const std::vector<size_t> &outputOffsets) {
+  constexpr bool kIsSoft = std::is_same_v<TargetMat, arma::mat>;
+
   classCounts.clear();
-  classCounts.push_back(fillLeafHistogram(root, y));
+  if constexpr (kIsSoft)
+    classCounts.push_back(fillLeafHistogram(root, yTarget, outputOffsets));
+  else
+    classCounts.push_back(fillLeafHistogram(root, yTarget));
   root.score = impurityForClassCounts(classCounts[root.nodeIndex]);
   nodes_.push_back(root);
   childIndices_.emplace_back();
 
   const auto findBestSplit =
-      [this, &X, &y](ShapeFunctionNode &node,
-                     size_t minLeaf, size_t maxPartitions) -> std::vector<ShapeFunctionNode> {
+      [this, &X, &yTarget, &outputOffsets](
+          ShapeFunctionNode &node, size_t minLeaf,
+          size_t maxPartitions) -> std::vector<ShapeFunctionNode> {
         const size_t ns = node.sampleIndices.n_elem;
         node.score = impurityForClassCounts(classCounts[node.nodeIndex]);
 
@@ -150,7 +231,7 @@ void ClassificationShapeGeneralizedTree::fit(
 
         const arma::uvec &subIdx = node.sampleIndices;
         const arma::fmat Xsub = X.cols(subIdx);
-        const arma::Mat<size_t> ysub = y.cols(subIdx);
+        const TargetMat ysub = yTarget.cols(subIdx);
         const std::vector<size_t> featureSubset = sampleFeatureSubset();
 
         const size_t xSubCols = static_cast<size_t>(Xsub.n_cols);
@@ -286,10 +367,22 @@ void ClassificationShapeGeneralizedTree::fit(
                   const size_t cell =
                       a.partitions[sample] * b.numPartitions +
                       b.partitions[sample];
-                  const double w = wsub(sample);
+                  const double w = static_cast<double>(wsub(sample));
                   crossedWeights[cell] += w;
-                  for (size_t o = 0; o < nOutputs_; ++o)
-                    crossed[cell][o][ysub(o, sample)] += w;
+                  if constexpr (kIsSoft) {
+                    const double *pCol =
+                        ysub.colptr(static_cast<arma::uword>(sample));
+                    for (size_t o = 0; o < nOutputs_; ++o) {
+                      const size_t K = classesPerOutput_[o];
+                      const double *pOut = pCol + outputOffsets[o];
+                      double *dst = crossed[cell][o].data();
+                      for (size_t c = 0; c < K; ++c)
+                        dst[c] += w * pOut[c];
+                    }
+                  } else {
+                    for (size_t o = 0; o < nOutputs_; ++o)
+                      crossed[cell][o][ysub(o, sample)] += w;
+                  }
                 }
                 double crossedImpurity = 0.0;
                 for (size_t cell = 0; cell < crossed.size(); ++cell)

@@ -321,3 +321,67 @@ TEST_CASE("ClassificationShapeGeneralizedTree and RegressionShapeGeneralizedTree
   for (size_t i = 0; i < 16; ++i)
     REQUIRE_THAT(regPreds(0, i), WithinAbs(yReg(0, i), 1e-4));
 }
+
+TEST_CASE("ClassificationShapeGeneralizedTree soft probabilities match one-hot and learn soft targets") {
+  arma::fmat X(2, 16);
+  arma::Mat<size_t> yHard(1, 16);
+  arma::mat yOneHot(2, 16, arma::fill::zeros);
+  arma::mat ySoft(3, 16, arma::fill::zeros);
+  for (size_t i = 0; i < 16; ++i) {
+    const float x0 = static_cast<float>(i % 4);
+    const float x1 = static_cast<float>(i / 4);
+    X(0, i) = x0;
+    X(1, i) = x1;
+    const size_t c = (x0 >= 1.0f && x0 <= 2.0f) ? 1 : 0;
+    yHard(0, i) = c;
+    yOneHot(c, i) = 1.0;
+
+    if (x0 < 1.5f) {
+      ySoft(0, i) = 0.7;
+      ySoft(1, i) = 0.2;
+      ySoft(2, i) = 0.1;
+    } else {
+      ySoft(0, i) = 0.1;
+      ySoft(1, i) = 0.3;
+      ySoft(2, i) = 0.6;
+    }
+  }
+  const auto features = continuousFeatures(2);
+  const auto w = unitWeights(16);
+
+  TreeBuildingParams outer;
+  outer.minLeafSize = 1;
+  outer.maxDepth = 2;
+  TreeBuildingParams inner;
+  inner.minLeafSize = 1;
+  inner.maxLeafNodes = 8;
+
+  for (auto discKind :
+       {InnerDiscretizerKind::Multivariate, InnerDiscretizerKind::Univariate}) {
+    for (auto crit : {LearningCriterion::Gini, LearningCriterion::Entropy}) {
+      ClassificationShapeGeneralizedTree hardTree(
+          crit, 2, 3, outer, inner, {}, 42, {}, 0, 0.0, discKind);
+      ClassificationShapeGeneralizedTree oneHotTree(
+          crit, 2, 3, outer, inner, {}, 42, {}, 0, 0.0, discKind);
+      hardTree.fit(X, yHard, w, features);
+      oneHotTree.fit(X, yOneHot, w, features);
+      REQUIRE(oneHotTree.numLeaves() == hardTree.numLeaves());
+      const auto pHard = hardTree.predictProba(X)[0];
+      const auto pOneHot = oneHotTree.predictProba(X)[0];
+      for (arma::uword col = 0; col < X.n_cols; ++col)
+        for (arma::uword row = 0; row < 2; ++row)
+          REQUIRE_THAT(pOneHot(row, col), WithinAbs(pHard(row, col), 1e-6f));
+    }
+  }
+
+  // Fit on genuinely soft 3-class distributions.
+  ClassificationShapeGeneralizedTree softTree(
+      LearningCriterion::Entropy, 3, 2, outer, inner, {}, 42, {}, 0, 0.0,
+      InnerDiscretizerKind::Multivariate);
+  softTree.fit(X, ySoft, w, features);
+  const auto probs = softTree.predictProba(X)[0];
+  for (arma::uword col = 0; col < X.n_cols; ++col) {
+    for (arma::uword c = 0; c < 3; ++c)
+      REQUIRE_THAT(probs(c, col), WithinAbs(static_cast<float>(ySoft(c, col)), 1e-5f));
+  }
+}

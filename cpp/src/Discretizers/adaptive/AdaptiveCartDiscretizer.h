@@ -25,6 +25,7 @@
 #include <armadillo>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <memory>
@@ -75,7 +76,8 @@ template <typename SplitterT, typename Target>
 SplitterT makeSplitter(arma::frowvec &xBuf, arma::frowvec &wBuf,
                        arma::Mat<Target> &yBuf,
                        const std::vector<size_t> &classesPerOutput) {
-  if constexpr (std::is_same_v<Target, size_t>) {
+  if constexpr (std::is_same_v<Target, size_t> ||
+                std::is_same_v<Target, double>) {
     return SplitterT(xBuf, wBuf, yBuf, classesPerOutput);
   } else {
     (void)classesPerOutput;
@@ -117,7 +119,7 @@ CandidateSplit findBestNodeSplit(
   if (nNode < 2 * minLeafSize || totalRootWeight <= 0.0)
     return best;
 
-  const size_t nOutputs = static_cast<size_t>(y.n_rows);
+  const size_t yRows = static_cast<size_t>(y.n_rows);
   const bool hasWeights = weights.n_elem > 0;
   double nodeWeight = 0.0;
   for (size_t s : samples)
@@ -131,16 +133,16 @@ CandidateSplit findBestNodeSplit(
   arma::frowvec rawVals(static_cast<arma::uword>(nNode));
   arma::frowvec xBuf(static_cast<arma::uword>(nNode));
   arma::frowvec wBuf(static_cast<arma::uword>(nNode));
-  arma::Mat<Target> yBuf(static_cast<arma::uword>(nOutputs),
+  arma::Mat<Target> yBuf(static_cast<arma::uword>(yRows),
                          static_cast<arma::uword>(nNode));
+  const size_t yColBytes = yRows * sizeof(Target);
 
   auto fillRow = [&](size_t dst, size_t sampleIdx, float xVal) {
     const arma::uword d = static_cast<arma::uword>(dst);
     const arma::uword s = static_cast<arma::uword>(sampleIdx);
     xBuf(d) = xVal;
     wBuf(d) = hasWeights ? weights(s) : 1.0f;
-    for (size_t o = 0; o < nOutputs; ++o)
-      yBuf(static_cast<arma::uword>(o), d) = y(static_cast<arma::uword>(o), s);
+    std::memcpy(yBuf.colptr(d), y.colptr(s), yColBytes);
   };
 
   for (const auto &[logicalIdx, rawIdx] : continuousFeatures) {
@@ -389,6 +391,25 @@ inline std::vector<AdaptiveFeatureDiscretizer> buildAdaptiveDiscretizers(
         X, y, weights, features, featureSubset, innerParams, classesPerOutput);
   throw std::invalid_argument(
       "buildAdaptiveDiscretizers(classification): invalid criterion");
+}
+
+inline std::vector<AdaptiveFeatureDiscretizer> buildAdaptiveDiscretizers(
+    LearningCriterion criterion, const arma::fmat &X,
+    const arma::mat &yProbs, const arma::Row<float> &weights,
+    const std::vector<FeatureInfo> &features,
+    const std::vector<size_t> &featureSubset,
+    const TreeBuildingParams &innerParams,
+    const std::vector<size_t> &classesPerOutput) {
+  if (criterion == LearningCriterion::Gini)
+    return adaptive_detail::runAdaptiveCart<GiniSplitter>(
+        X, yProbs, weights, features, featureSubset, innerParams,
+        classesPerOutput);
+  if (criterion == LearningCriterion::Entropy)
+    return adaptive_detail::runAdaptiveCart<EntropySplitter>(
+        X, yProbs, weights, features, featureSubset, innerParams,
+        classesPerOutput);
+  throw std::invalid_argument(
+      "buildAdaptiveDiscretizers(classification probs): invalid criterion");
 }
 
 inline std::vector<AdaptiveFeatureDiscretizer> buildAdaptiveDiscretizers(

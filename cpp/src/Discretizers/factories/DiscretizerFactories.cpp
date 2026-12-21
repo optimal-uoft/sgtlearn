@@ -57,6 +57,17 @@ void trainClassificationDiscretizer(
              maxLeafNodes, sampleWeights);
 }
 
+void trainClassificationDiscretizer(
+    ClassificationDiscretizer &disc, const FeatureInfo &feature,
+    const arma::fmat &X, const arma::mat &yProbs,
+    const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
+    double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
+    const arma::Row<float> &sampleWeights) {
+  arma::uvec feats = feature.indices;
+  disc.Train(X, feats, yProbs, nClassesPerOutput, minLeafSize, minGainSplit,
+             maxDepth, maxLeafNodes, sampleWeights);
+}
+
 std::unique_ptr<RegressionDiscretizer>
 makeRegressionDiscretizer(LearningCriterion criterion,
                           DiscretizerInputKind inputKind) {

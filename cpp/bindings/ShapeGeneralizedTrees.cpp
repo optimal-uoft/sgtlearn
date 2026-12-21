@@ -78,6 +78,13 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
            "Optional sample_weight is 1-D float32. features is a list of dicts "
            "with 'type' ('continuous' or 'categorical') and 'indices' (the X "
            "columns of each logical feature).")
+      .def("fit_probs", &ClassificationShapeGeneralizedTreePy::fitProbs,
+           py::arg("X"), py::arg("y_probs"),
+           py::arg("sample_weight") = py::none(), py::arg("features"),
+           "Fit the routing tree directly on soft class probability targets. "
+           "X is (n_samples, n_features) float32; y_probs is (n_samples, "
+           "sum(num_classes)) float64 with non-negative rows summing to 1 per "
+           "output. Optional sample_weight is 1-D float32.")
       .def("predict", &ClassificationShapeGeneralizedTreePy::predict,
            py::arg("X"),
            "Predict class labels for X (shape (n_samples, n_features)). Returns "

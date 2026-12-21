@@ -61,6 +61,7 @@ research repository at `optimal-uoft/Empowering-DTs-via-Shape-Functions
    tutorials/regression
    tutorials/tao
    tutorials/literati
+   tutorials/distilling-tabular-foundation-models
    tutorials/hyperparameter-tuning
 
 .. toctree::

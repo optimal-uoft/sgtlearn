@@ -442,6 +442,24 @@ public:
     impl_->fit(Xb.view(), y_mat, w_row, featuresVec);
   }
 
+  void fitProbs(const py::array &X, const py::array &y_probs,
+                py::object sample_weight, const py::object &features) {
+    auto Xb = asSamplesByFeatures<float>(X, "X");
+    auto yb = asSamplesByFeatures<double>(y_probs, "y_probs");
+
+    if (yb.view().n_cols != Xb.view().n_cols)
+      throw std::invalid_argument(
+          "y_probs.shape[0] must equal X.shape[0] (number of samples)");
+
+    const arma::Row<float> w_row =
+        sampleWeightRowFromPy(sample_weight, Xb.view().n_cols);
+
+    const std::vector<FeatureInfo> featuresVec = parseFeaturesPy(features);
+
+    py::gil_scoped_release release;
+    impl_->fit(Xb.view(), yb.view(), w_row, featuresVec);
+  }
+
   py::array_t<size_t> predict(const py::array &X) {
     auto Xb = asSamplesByFeatures<float>(X, "X");
     if (!impl_->isFitted())

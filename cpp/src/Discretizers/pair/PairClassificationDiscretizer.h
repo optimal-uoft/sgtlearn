@@ -16,6 +16,12 @@ public:
              double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
              const arma::Row<float> &sampleWeights = arma::Row<float>()) override;
 
+  void Train(const arma::fmat &X, arma::uvec &features,
+             const arma::mat &yProbs,
+             const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
+             double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
+             const arma::Row<float> &sampleWeights = arma::Row<float>()) override;
+
   void transform(const arma::fmat &X, arma::Row<size_t> &binLoc) const override {
     this->ensureTrained();
     transformRows(X, binLoc);
@@ -32,9 +38,16 @@ public:
 
 private:
   double impurity(const std::vector<std::vector<double>> &stats) const;
-  PairSplit bestSplit(const PairBuildNode &node, const arma::fmat &X,
-                      const arma::Mat<size_t> &y,
-                      const std::vector<size_t> &classes,
-                      const arma::Row<float> &weights, size_t minLeafSize,
-                      double totalWeight) const;
+  template <typename TargetMat>
+  PairSplit bestSplitImpl(const PairBuildNode &node, const arma::fmat &X,
+                          const TargetMat &y,
+                          const std::vector<size_t> &classes,
+                          const std::vector<size_t> &outputOffsets,
+                          const arma::Row<float> &weights, size_t minLeafSize,
+                          double totalWeight) const;
+  template <typename TargetMat>
+  void trainImpl(const arma::fmat &X, arma::uvec &features,
+                 const TargetMat &y, const std::vector<size_t> &classes,
+                 size_t minLeafSize, double minGainSplit, size_t maxDepth,
+                 size_t maxLeafNodes, const arma::Row<float> &sampleWeights);
 };

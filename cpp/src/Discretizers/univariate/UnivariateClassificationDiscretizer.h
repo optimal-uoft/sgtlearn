@@ -18,7 +18,10 @@ template <typename T>
 concept TClassificationSplitter =
     std::derived_from<T, ClassificationSplitter> &&
     std::constructible_from<T, arma::frowvec &, arma::frowvec &,
-                            arma::Mat<size_t> &, const std::vector<size_t> &>;
+                            const arma::Mat<size_t> &,
+                            const std::vector<size_t> &> &&
+    std::constructible_from<T, arma::frowvec &, arma::frowvec &,
+                            const arma::mat &, const std::vector<size_t> &>;
 
 template <TClassificationSplitter Tsplitter = GiniSplitter>
 class UnivariateClassificationDiscretizer
@@ -40,6 +43,12 @@ public:
   }
 
   void Train(const arma::fmat &X, arma::uvec &features, const arma::Mat<size_t> &y,
+             const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize = 1,
+             double minGainSplit = 1e-7, size_t maxDepth = 0,
+             size_t maxLeafNodes = 0,
+             const arma::Row<float> &sampleWeights = arma::Row<float>()) override;
+
+  void Train(const arma::fmat &X, arma::uvec &features, const arma::mat &yProbs,
              const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize = 1,
              double minGainSplit = 1e-7, size_t maxDepth = 0,
              size_t maxLeafNodes = 0,

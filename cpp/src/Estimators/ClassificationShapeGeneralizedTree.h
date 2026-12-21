@@ -131,6 +131,22 @@ public:
            const arma::Row<float> &sampleWeights,
            const std::vector<FeatureInfo> &features);
 
+  /**
+   * Fit the routing tree directly on soft class probability targets.
+   *
+   * @param X       (numFeatures, numSamples) column-major; one sample per column.
+   * @param yProbs  (sum(classesPerOutput), numSamples) column-major; column ``j``
+   *                contains concatenated per-output probability distributions
+   *                for sample ``j`` (non-negative, summing to 1 per output).
+   * @param sampleWeights  length-numSamples per-sample weights.
+   * @param features       logical feature groups resolved in Python.
+   *
+   * @throws std::invalid_argument on shape / probability-range mismatch.
+   */
+  void fit(const arma::fmat &X, const arma::mat &yProbs,
+           const arma::Row<float> &sampleWeights,
+           const std::vector<FeatureInfo> &features);
+
   /** Hard class predictions, shape (numOutputs, numSamples). */
   arma::Mat<size_t> predict(const arma::fmat &X) const;
 
@@ -203,4 +219,13 @@ private:
   std::vector<std::vector<double>>
   fillLeafHistogram(ShapeFunctionNode &node,
                     const arma::Mat<size_t> &y) const;
+
+  std::vector<std::vector<double>>
+  fillLeafHistogram(ShapeFunctionNode &node, const arma::mat &yProbs,
+                    const std::vector<size_t> &outputOffsets) const;
+
+  template <typename TargetMat>
+  void fitImpl(ShapeFunctionNode &root, const arma::fmat &X,
+               const TargetMat &yTarget,
+               const std::vector<size_t> &outputOffsets);
 };

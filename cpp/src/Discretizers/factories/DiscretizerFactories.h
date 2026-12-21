@@ -34,6 +34,13 @@ void trainClassificationDiscretizer(
     double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
     const arma::Row<float> &sampleWeights = arma::Row<float>());
 
+void trainClassificationDiscretizer(
+    ClassificationDiscretizer &disc, const FeatureInfo &feature,
+    const arma::fmat &X, const arma::mat &yProbs,
+    const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
+    double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
+    const arma::Row<float> &sampleWeights = arma::Row<float>());
+
 /** ``criterion`` selects the regression splitter; ``inputKind`` selects the algorithm family. */
 std::unique_ptr<RegressionDiscretizer>
 makeRegressionDiscretizer(LearningCriterion criterion,

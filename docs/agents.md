@@ -42,6 +42,25 @@ plt.show()
 
 Estimators follow the scikit-learn API and work in `Pipeline`, `cross_val_score`, and CV search objects. Fit preprocessing inside each fold. Use `SGTRegressor` or `LiteratiRegressor` for regression.
 
+## Distilling from soft probabilities (`y_probs`)
+
+`SGTClassifier` and `RandomSGForestClassifier` natively fit on soft class probability matrices of shape `(n_samples, n_classes)` (or a list of such matrices for multi-output) without sample duplication—using the probabilities directly in C++ Gini/entropy calculations while preserving true sample counts for `min_samples_leaf`:
+
+```python
+from tabicl import TabICLClassifier  # optional: pip install tabicl
+from sgtlearn import SGTClassifier
+
+teacher = TabICLClassifier(random_state=42).fit(X_train, y_train)
+y_train_probs = teacher.predict_proba(X_train)
+
+# Pass y=None when fitting on y_probs (y and y_probs are mutually exclusive)
+student = SGTClassifier(criterion="entropy", max_depth=4, random_state=42).fit(
+    X_train, y=None, y_probs=y_train_probs
+)
+```
+
+Use distillation when you want a compact, fast, interpretable ShapeCART tree that captures the smoother decision surface of a stronger teacher—such as any tabular foundation model (TabICLv2, TabPFN, Kumo-Tabular, etc.), an ensemble, or a calibrated neural network. See the [distilling tabular foundation models tutorial](tutorials/distilling-tabular-foundation-models.ipynb). This method adapts McTavish et al., [Distilling Tabular Foundation Models to Simple Decision Trees](https://neurips.cc/virtual/2026/loc/atlanta/171760) (NeurIPS 2026).
+
 ## Optimal SGTs (Literati)
 
 When you need a shallow, globally optimized SGT with certified primal/dual bounds, use `sgtlearn.optimal`:
@@ -87,6 +106,7 @@ See the [hyperparameter tuning tutorial](tutorials/hyperparameter-tuning.ipynb) 
 | Model | Settings |
 | --- | --- |
 | Binary SGT | Start with `SGTClassifier` / `SGTRegressor` (`branching_factor=2`, `inner_discretizer="multivariate"`, `pairwise_candidates=0`). Try `inner_discretizer="univariate"` if per-feature 1D binning generalizes better. |
+| Distilled SGT | Fit `SGTClassifier` on a teacher's training probabilities via `fit(X_train, y=None, y_probs=teacher_probs)` (e.g., from TabICLv2, TabPFN, Kumo-Tabular, or another teacher) when you want foundation-model accuracy in a single interpretable tree. |
 | Binary SGT + TAO | Fit the tree, then call `TAO_refine(model, X_train, y_train, n_runs=10)`. |
 | Ternary SGT (SGT₃) | Set `branching_factor=3` (optionally with `branching_penalty` and post-fit `TAO_refine`). |
 | Bivariate SGT (S²GT) | Set `pairwise_candidates=0.5` with `branching_factor=2` (and optionally `branching_factor=3` last). |
@@ -119,4 +139,4 @@ Use the same CV folds and metric across candidates. Time one representative fit 
 
 Check exact signatures in the [API reference](api/index.rst) and runnable scripts in [`examples/`](https://github.com/optimal-uoft/sgtlearn/tree/main/examples) and [`example.py`](https://github.com/optimal-uoft/sgtlearn/blob/main/example.py).
 Implemented and planned features are tracked in [the roadmap](roadmap.rst).
-For background and citations, see [Empowering Decision Trees via Shape Function Branching](https://arxiv.org/abs/2510.19040) (NeurIPS 2025), [Literati](https://arxiv.org/abs/2609.09299) (built into `sgtlearn.optimal`), and the [README BibTeX](https://github.com/optimal-uoft/sgtlearn#citation).
+For background and citations, see [Empowering Decision Trees via Shape Function Branching](https://arxiv.org/abs/2510.19040) (NeurIPS 2025), [Literati](https://arxiv.org/abs/2609.09299) (built into `sgtlearn.optimal`), [Distilling Tabular Foundation Models to Simple Decision Trees](https://neurips.cc/virtual/2026/loc/atlanta/171760) (NeurIPS 2026, adapted for native `y_probs` distillation), and the [README BibTeX](https://github.com/optimal-uoft/sgtlearn#citation).

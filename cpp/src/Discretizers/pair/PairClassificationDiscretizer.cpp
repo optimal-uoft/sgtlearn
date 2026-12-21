@@ -8,6 +8,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 PairClassificationDiscretizer::PairClassificationDiscretizer(
@@ -23,27 +24,43 @@ double PairClassificationDiscretizer::impurity(
   throw std::invalid_argument("pair CART requires a classification criterion");
 }
 
-PairSplit PairClassificationDiscretizer::bestSplit(
-    const PairBuildNode &node, const arma::fmat &X, const arma::Mat<size_t> &y,
-    const std::vector<size_t> &classes, const arma::Row<float> &weights,
+template <typename TargetMat>
+PairSplit PairClassificationDiscretizer::bestSplitImpl(
+    const PairBuildNode &node, const arma::fmat &X, const TargetMat &y,
+    const std::vector<size_t> &classes,
+    const std::vector<size_t> &outputOffsets, const arma::Row<float> &weights,
     size_t minLeafSize, double totalWeight) const {
+  constexpr bool kIsSoft = std::is_same_v<TargetMat, arma::mat>;
   PairSplit best;
   double bestChildScore = std::numeric_limits<double>::infinity();
 
-  const auto makeStats = [&y, &classes, &weights](
+  const auto makeStats = [&y, &classes, &outputOffsets, &weights](
                              const std::vector<size_t> &samples) {
     std::vector<std::vector<double>> stats(classes.size());
     for (size_t o = 0; o < classes.size(); ++o)
       stats[o].assign(classes[o], 0.0);
-    for (size_t sample : samples)
-      for (size_t o = 0; o < classes.size(); ++o)
-        stats[o][y(o, sample)] += weights(sample);
+    for (size_t sample : samples) {
+      const double w = static_cast<double>(weights(sample));
+      if constexpr (kIsSoft) {
+        const double *pCol = y.colptr(static_cast<arma::uword>(sample));
+        for (size_t o = 0; o < classes.size(); ++o) {
+          const size_t K = classes[o];
+          const double *pOut = pCol + outputOffsets[o];
+          double *dst = stats[o].data();
+          for (size_t c = 0; c < K; ++c)
+            dst[c] += w * pOut[c];
+        }
+      } else {
+        for (size_t o = 0; o < classes.size(); ++o)
+          stats[o][y(o, sample)] += w;
+      }
+    }
     return stats;
   };
   const auto sumWeight = [&weights](const std::vector<size_t> &samples) {
     double total = 0.0;
     for (size_t sample : samples)
-      total += weights(sample);
+      total += static_cast<double>(weights(sample));
     return total;
   };
 
@@ -117,11 +134,28 @@ PairSplit PairClassificationDiscretizer::bestSplit(
 
     for (size_t i = 1; i < order.size(); ++i) {
       const size_t moved = order[i - 1];
-      const double w = weights(moved);
+      const double w = static_cast<double>(weights(moved));
       leftWeight += w;
-      for (size_t o = 0; o < classes.size(); ++o) {
-        left[o][y(o, moved)] += w;
-        right[o][y(o, moved)] -= w;
+      if constexpr (kIsSoft) {
+        const double *pCol = y.colptr(static_cast<arma::uword>(moved));
+        for (size_t o = 0; o < classes.size(); ++o) {
+          const size_t K = classes[o];
+          const double *pOut = pCol + outputOffsets[o];
+          double *lDst = left[o].data();
+          double *rDst = right[o].data();
+          for (size_t c = 0; c < K; ++c) {
+            const double wp = w * pOut[c];
+            lDst[c] += wp;
+            rDst[c] -= wp;
+            if (rDst[c] < 0.0)
+              rDst[c] = 0.0;
+          }
+        }
+      } else {
+        for (size_t o = 0; o < classes.size(); ++o) {
+          left[o][y(o, moved)] += w;
+          right[o][y(o, moved)] -= w;
+        }
       }
       if (i < minLeafSize)
         continue;
@@ -144,17 +178,30 @@ PairSplit PairClassificationDiscretizer::bestSplit(
   return best;
 }
 
-void PairClassificationDiscretizer::Train(
-    const arma::fmat &X, arma::uvec &features, const arma::Mat<size_t> &y,
+template <typename TargetMat>
+void PairClassificationDiscretizer::trainImpl(
+    const arma::fmat &X, arma::uvec &features, const TargetMat &y,
     const std::vector<size_t> &classes, size_t minLeafSize, double minGainSplit,
     size_t maxDepth, size_t maxLeafNodes,
     const arma::Row<float> &sampleWeights) {
+  constexpr bool kIsSoft = std::is_same_v<TargetMat, arma::mat>;
   this->resetTrainedOutputs();
-  if (y.n_cols != X.n_cols || classes.size() != y.n_rows)
-    throw std::invalid_argument("invalid pair CART training shapes");
+  std::vector<size_t> outputOffsets(classes.size(), 0);
+  size_t totalClasses = 0;
+  for (size_t o = 0; o < classes.size(); ++o) {
+    outputOffsets[o] = totalClasses;
+    totalClasses += classes[o];
+  }
+  if constexpr (kIsSoft) {
+    if (y.n_cols != X.n_cols || classes.empty() || y.n_rows != totalClasses)
+      throw std::invalid_argument("invalid pair CART probability training shapes");
+  } else {
+    if (y.n_cols != X.n_cols || classes.size() != y.n_rows)
+      throw std::invalid_argument("invalid pair CART training shapes");
+  }
   const arma::Row<float> weights = preparePairWeights(X, features, sampleWeights);
 
-  const auto makeNode = [&y, &classes, &weights,
+  const auto makeNode = [&y, &classes, &outputOffsets, &weights,
                          this](std::vector<size_t> samples, size_t depth) {
     PairBuildNode node;
     node.samples = std::move(samples);
@@ -163,10 +210,21 @@ void PairClassificationDiscretizer::Train(
     for (size_t o = 0; o < classes.size(); ++o)
       node.stats[o].assign(classes[o], 0.0);
     for (size_t sample : node.samples) {
-      const double w = weights(sample);
+      const double w = static_cast<double>(weights(sample));
       node.weight += w;
-      for (size_t o = 0; o < classes.size(); ++o)
-        node.stats[o][y(o, sample)] += w;
+      if constexpr (kIsSoft) {
+        const double *pCol = y.colptr(static_cast<arma::uword>(sample));
+        for (size_t o = 0; o < classes.size(); ++o) {
+          const size_t K = classes[o];
+          const double *pOut = pCol + outputOffsets[o];
+          double *dst = node.stats[o].data();
+          for (size_t c = 0; c < K; ++c)
+            dst[c] += w * pOut[c];
+        }
+      } else {
+        for (size_t o = 0; o < classes.size(); ++o)
+          node.stats[o][y(o, sample)] += w;
+      }
     }
     node.impurity = impurity(node.stats);
     return node;
@@ -175,10 +233,28 @@ void PairClassificationDiscretizer::Train(
   buildPairTree(
       X.n_cols, minGainSplit, maxDepth, maxLeafNodes, makeNode,
       [&](const PairBuildNode &node, double totalWeight) {
-        return bestSplit(node, X, y, classes, weights, minLeafSize,
-                         totalWeight);
+        return bestSplitImpl(node, X, y, classes, outputOffsets, weights,
+                             minLeafSize, totalWeight);
       },
       this->inSampleDiscretizations_, this->leafStats_, this->leafNumSamples_,
       this->leafNodeWeights_, this->numLeaves_);
   this->markTrained();
+}
+
+void PairClassificationDiscretizer::Train(
+    const arma::fmat &X, arma::uvec &features, const arma::Mat<size_t> &y,
+    const std::vector<size_t> &classes, size_t minLeafSize, double minGainSplit,
+    size_t maxDepth, size_t maxLeafNodes,
+    const arma::Row<float> &sampleWeights) {
+  trainImpl(X, features, y, classes, minLeafSize, minGainSplit, maxDepth,
+            maxLeafNodes, sampleWeights);
+}
+
+void PairClassificationDiscretizer::Train(
+    const arma::fmat &X, arma::uvec &features, const arma::mat &yProbs,
+    const std::vector<size_t> &classes, size_t minLeafSize, double minGainSplit,
+    size_t maxDepth, size_t maxLeafNodes,
+    const arma::Row<float> &sampleWeights) {
+  trainImpl(X, features, yProbs, classes, minLeafSize, minGainSplit, maxDepth,
+            maxLeafNodes, sampleWeights);
 }
