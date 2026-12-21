@@ -88,14 +88,14 @@ TEST_CASE("Regularized acceptance is strictly above fixed double epsilon", "[sha
   CoordinateDescentParams cd;
   cd.maxIters = 0;
   const double eps = std::numeric_limits<double>::epsilon();
-  for (double alpha : {1.0, 1.0 + eps, std::nextafter(1.0, 0.0), 1.0 - eps,
-                       std::nextafter(1.0 - eps, 0.0)}) {
+  for (double alpha : {0.5, 0.5 + eps, std::nextafter(0.5, 0.0), 0.5 - eps,
+                       std::nextafter(0.5 - eps, 0.0)}) {
     outer.minGainSplit = alpha;
     std::mt19937_64 rng(42);
     const auto result = growthWinner(searchShapeBranchAssignmentFromDiscretizer(
         bins, LearningCriterion::Gini, 0.5, 2, outer, cd, rng, {2}, 1,
         nullptr, nullptr, 0, false), bins);
-    REQUIRE(result.found == (alpha < 1.0 - eps));
+    REQUIRE(result.found == (alpha < 0.5 - eps));
   }
   outer.minGainSplit = 0.0;
   for (double parent : {std::numeric_limits<double>::quiet_NaN(),
@@ -111,8 +111,8 @@ TEST_CASE("Regularized acceptance is strictly above fixed double epsilon", "[sha
 TEST_CASE("Branch costs charge only children beyond binary and do not reduce raw importance", "[shape_search][outer_score]") {
   Bins bins({{10, 0, 0}, {0, 10, 0}, {0, 0, 10}}, {0, 1, 1});
   TreeBuildingParams outer;
-  outer.minGainSplit = 2.0;
-  outer.branchingPenalty = 3.0;
+  outer.minGainSplit = 2.0 / 30.0;
+  outer.branchingPenalty = 3.0 / 30.0;
   CoordinateDescentParams cd;
   cd.maxIters = 0;
   std::mt19937_64 rng(42);
@@ -120,16 +120,16 @@ TEST_CASE("Branch costs charge only children beyond binary and do not reduce raw
       bins, LearningCriterion::Gini, 2.0 / 3.0, 3, outer, cd, rng, {3}, 1,
       nullptr, nullptr, 0, false), bins);
   REQUIRE(result.chosenK == 3);
-  REQUIRE_THAT(result.impurityDecrease, WithinAbs(20.0, 1e-12));
-  REQUIRE_THAT(result.regularizedGain, WithinAbs(15.0, 1e-12));
-  outer.branchingPenalty = 11.0;
+  REQUIRE_THAT(result.impurityDecrease, WithinAbs(20.0 / 30.0, 1e-12));
+  REQUIRE_THAT(result.regularizedGain, WithinAbs(15.0 / 30.0, 1e-12));
+  outer.branchingPenalty = 11.0 / 30.0;
   result = growthWinner(searchShapeBranchAssignmentFromDiscretizer(
       bins, LearningCriterion::Gini, 2.0 / 3.0, 3, outer, cd, rng, {3}, 1,
       nullptr, nullptr, 0, false), bins);
   REQUIRE(result.chosenK == 2);
-  REQUIRE_THAT(result.impurityDecrease, WithinAbs(10.0, 1e-12));
-  REQUIRE_THAT(result.regularizedGain, WithinAbs(8.0, 1e-12));
-  outer.branchingPenalty = 10.0;
+  REQUIRE_THAT(result.impurityDecrease, WithinAbs(10.0 / 30.0, 1e-12));
+  REQUIRE_THAT(result.regularizedGain, WithinAbs(8.0 / 30.0, 1e-12));
+  outer.branchingPenalty = 10.0 / 30.0;
   result = growthWinner(searchShapeBranchAssignmentFromDiscretizer(
       bins, LearningCriterion::Gini, 2.0 / 3.0, 3, outer, cd, rng, {3}, 1,
       nullptr, nullptr, 0, false), bins);
@@ -155,15 +155,15 @@ TEST_CASE("Search retains independently replayable candidates at each occupied a
     REQUIRE(candidate.partitionWeights.size() == k);
     REQUIRE(candidate.partitionClassCounts.size() == k);
     REQUIRE(*std::max_element(candidate.assignments.begin(), candidate.assignments.end()) < k);
-    REQUIRE_THAT(30 * (2.0 / 3.0 - impurity(bins, candidate.assignments, k,
-        LearningCriterion::Gini)), WithinAbs(candidate.impurityDecrease, 1e-12));
+    REQUIRE_THAT(2.0 / 3.0 - impurity(bins, candidate.assignments, k,
+        LearningCriterion::Gini), WithinAbs(candidate.impurityDecrease, 1e-12));
   }
 }
 
 TEST_CASE("Raw screening proxy ignores costs and can differ from growth winner", "[shape_search]") {
   Bins bins({{10, 0, 0}, {0, 10, 0}, {0, 0, 10}}, {0, 1, 1});
   TreeBuildingParams outer;
-  outer.branchingPenalty = 11.0;
+  outer.branchingPenalty = 11.0 / 30.0;
   CoordinateDescentParams cd;
   cd.maxIters = 0;
   for (double alpha : {0.0, 100.0}) {
@@ -175,11 +175,11 @@ TEST_CASE("Raw screening proxy ignores costs and can differ from growth winner",
     REQUIRE(result.rawBest.found);
     REQUIRE(result.rawBest.chosenK == 3);
     REQUIRE_THAT(result.rawBest.childImpurity, WithinAbs(0.0, 1e-12));
-    REQUIRE_THAT(result.rawBest.impurityDecrease, WithinAbs(20.0, 1e-12));
+    REQUIRE_THAT(result.rawBest.impurityDecrease, WithinAbs(20.0 / 30.0, 1e-12));
     const auto winner = growthWinner(result, bins);
     if (alpha == 0.0) {
       REQUIRE(winner.chosenK == 2);
-      REQUIRE_THAT(winner.impurityDecrease, WithinAbs(10.0, 1e-12));
+      REQUIRE_THAT(winner.impurityDecrease, WithinAbs(10.0 / 30.0, 1e-12));
     } else {
       REQUIRE_FALSE(winner.found);
     }

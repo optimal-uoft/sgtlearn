@@ -28,7 +28,7 @@ functions with :func:`~sgtlearn.plot_tree`:
 
 By default, each internal node discretizes continuous features with
 ``inner_discretizer="multivariate"`` (joint best-first CART binning up to
-``inner_max_leaf_nodes=32`` bins) and splits into up to ``branching_factor=2``
+``inner_max_leaf_nodes=8`` bins) and splits into up to ``branching_factor=2``
 children. Pass ``inner_discretizer="univariate"`` for independent 1D inner
 trees, or raise ``branching_factor`` (e.g. ``3``) for multi-way
 :math:`\mathrm{SGT}_K` splits.

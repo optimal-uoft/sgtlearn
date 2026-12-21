@@ -1,6 +1,6 @@
 # sgtlearn
 
-> Python estimators with a C++ backend for Shape Generalized Trees (ShapeCART), random forests (`RandomSGForest*`), anytime optimal SGTs (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`), explicit `TAO_refine`, and unified plotting/export (`plot_tree`, `export_text`, `export_graphviz`). Default inner discretization is `inner_discretizer="multivariate"` (`inner_max_leaf_nodes=32` on ShapeCART); `"univariate"` is also supported.
+> Python estimators with a C++ backend for Shape Generalized Trees (ShapeCART), random forests (`RandomSGForest*`), anytime optimal SGTs (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`), explicit `TAO_refine`, and unified plotting/export (`plot_tree`, `export_text`, `export_graphviz`). Default inner discretization is `inner_discretizer="multivariate"` (`inner_max_leaf_nodes=8` on ShapeCART); `"univariate"` is also supported.
 
 ## Start here
 
@@ -24,5 +24,5 @@
 
 - [`suggested_params(use_bivariate=False)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Sklearn parameter grids for ShapeCART / forests (includes `inner_discretizer`).
 - [`suggest_params(trial, use_bivariate=False)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Optuna trial suggestions for ShapeCART / forests (requires `sgtlearn[tune]`).
-- [`suggested_literati_params()`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Sklearn parameter grids for `LiteratiClassifier` / `LiteratiRegressor` (includes `inner_discretizer`; omits resource limits).
+- [`suggested_literati_params()`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Sklearn parameter grids for `LiteratiClassifier` / `LiteratiRegressor` (uses `inner_discretizer="multivariate"`; omits resource limits).
 - [`suggest_literati_params(trial)`](https://sgtlearn.readthedocs.io/en/latest/tutorials/hyperparameter-tuning.html): Optuna trial suggestions for Literati estimators (requires `sgtlearn[tune]`).

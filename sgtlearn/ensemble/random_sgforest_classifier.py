@@ -60,7 +60,7 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
     ----------
     n_estimators : int, default=100
         Number of trees in the forest.
-    criterion : {"gini", "entropy", "log_loss"}, default="gini"
+    criterion : {"gini", "entropy", "log_loss"}, default="entropy"
         Impurity criterion forwarded to each base tree, which uses it for its
         inner shape-function trees and outer splits (``"log_loss"`` is an
         alias of ``"entropy"``).
@@ -87,10 +87,11 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         opt-in starting point from the single-tree default-selection study;
         forest performance was not benchmarked.
     pairwise_penalty : float, default=0.0
-        Constant nonnegative cost subtracted from a fitted pair's total
-        sample-weighted, output-averaged impurity improvement.
+        Nonnegative cost subtracted from a fitted pair's root-weight-normalized,
+        output-averaged impurity improvement.
     branching_penalty : float, default=0.0
-        Constant cost per additional occupied child beyond two.
+        Nonnegative cost (in normalized impurity units) per additional occupied
+        child beyond two.
     bootstrap : bool, default=True
         If ``True``, each tree is fit on a bootstrap resample (with
         replacement) of the training set. If ``False``, every tree is fit on
@@ -164,16 +165,16 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         self,
         n_estimators: int = 100,
         *,
-        criterion: str = "gini",
+        criterion: str = "entropy",
         branching_factor: int = 2,
-        max_depth: int | None = 4,
+        max_depth: int | None = 6,
         max_leaf_nodes: int | None = None,
-        min_samples_leaf: int = 4,
-        min_impurity_decrease: float = 1.0,
+        min_samples_leaf: int = 16,
+        min_impurity_decrease: float = 0.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 32,
-        inner_min_samples_leaf: int = 13,
-        inner_min_impurity_decrease: float = 0.01,
+        inner_max_leaf_nodes: int = 8,
+        inner_min_samples_leaf: int = 16,
+        inner_min_impurity_decrease: float = 0.05,
         inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,

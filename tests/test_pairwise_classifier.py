@@ -156,6 +156,7 @@ def test_pairwise_penalty_switches_selection_without_blocking_univariate() -> No
     X = np.repeat(states, [40, 10, 30, 5], axis=0)
     y = np.repeat([0, 1, 1, 0], [40, 10, 30, 5])
     common = dict(
+        criterion="gini",
         max_depth=1,
         inner_max_depth=2,
         inner_max_leaf_nodes=4,

@@ -9,7 +9,7 @@ Forest ``fit()`` runs ShapeCART induction on each base tree. Apply TAO
 refinement after fitting with :func:`~sgtlearn.tao.TAO_refine` (see :doc:`tao`).
 
 Forests forward ``inner_discretizer`` (default ``"multivariate"``),
-``inner_max_leaf_nodes`` (default ``32``), ``branching_factor``,
+``inner_max_leaf_nodes`` (default ``8``), ``branching_factor``,
 ``branching_penalty``, ``pairwise_candidates``, and ``pairwise_penalty`` to
 every base tree. Multi-output targets, outer-growth scoring, leaf budgets,
 pair screening, and missing-value routing follow the same rules as single

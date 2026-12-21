@@ -142,6 +142,9 @@ ShapeFunctionNode ShapeGeneralizedTree::prepareFitState(
         ": sample_weights length must match number of samples");
 
   fitSampleWeights_ = sampleWeights;
+  rootTotalWeight_ = 0.0;
+  for (arma::uword i = 0; i < sampleWeights.n_elem; ++i)
+    rootTotalWeight_ += static_cast<double>(sampleWeights(i));
   features_ = features;
   rng_.seed(static_cast<std::mt19937_64::result_type>(random_state_));
 

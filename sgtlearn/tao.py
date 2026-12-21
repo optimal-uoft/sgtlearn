@@ -165,7 +165,7 @@ def TAO_refine(
     *,
     sample_weight: np.ndarray | None = None,
     n_runs: int = 1,
-    lambda_: float = 1e-4,
+    lambda_: float = 1e-5,
     tao_pair_scale: float = 2.0,
     check_input: bool = True,
     n_jobs: int | None = None,
@@ -209,7 +209,7 @@ def TAO_refine(
         Maximum number of bottom-up sweeps (a non-negative int); refinement can
         stop early once a sweep makes no change. ``0`` leaves the model
         unchanged.
-    lambda_ : float, default=0.0001
+    lambda_ : float, default=1e-5
         Per-sample complexity rate (see above).
     tao_pair_scale : float, default=2.0
         Finite, non-negative multiplier on the complexity cost of pair routers.

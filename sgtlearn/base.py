@@ -269,7 +269,7 @@ class BaseShapeCART(BaseEstimator):
         min_samples_leaf: int,
         min_impurity_decrease: float,
         inner_max_depth: int | None,
-        inner_max_leaf_nodes: int = 32,
+        inner_max_leaf_nodes: int = 8,
         inner_min_samples_leaf: int,
         inner_min_impurity_decrease: float,
         inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
@@ -519,7 +519,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
 
     Parameters
     ----------
-    criterion : {"gini", "entropy", "log_loss"}, default="gini"
+    criterion : {"gini", "entropy", "log_loss"}, default="entropy"
         Impurity criterion used both to grow each node's inner shape-function
         tree and to score outer-tree splits (``"log_loss"`` is an alias of
         ``"entropy"``).
@@ -528,32 +528,33 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         have fewer children. Must be at least ``2``. ``2`` reproduces a
         standard binary tree; larger values yield the ``SGT_K`` multi-way
         variant.
-    max_depth : int or None, default=4
+    max_depth : int or None, default=6
         Maximum depth of the *outer* tree. ``None`` means grow until
         another stopping criterion fires.
     max_leaf_nodes : int, optional
         Maximum number of leaves in the outer tree. ``None`` means unlimited.
-    min_samples_leaf : int, default=4
+    min_samples_leaf : int, default=16
         Minimum number of training samples required at an outer leaf.
-    min_impurity_decrease : float, default=1.0
-        Constant nonnegative cost subtracted from total sample-weighted,
-        output-averaged impurity improvement. An outer split must have finite
+    min_impurity_decrease : float, default=0.0
+        Minimum root-weight-normalized, output-averaged impurity decrease
+        required to accept an outer split (matching ``scikit-learn``:
+        ``(W_node / W_root) * ΔH``). An outer split must have finite
         improvement after all costs strictly greater than double epsilon.
     inner_max_depth : int or None, default=None
         Maximum depth of the *inner* tree that defines the shape function on
         each feature. ``1`` corresponds to a standard CART threshold split;
         larger values produce richer shapes. ``None`` means unlimited depth,
         so ``inner_max_leaf_nodes`` alone controls the inner tree size.
-    inner_max_leaf_nodes : int, default=32
+    inner_max_leaf_nodes : int, default=8
         Maximum number of bins (leaves) the inner tree may form on a feature.
         The inner tree grows best-first until this limit. Both limits apply
         together: depth ``d`` allows at most ``2**d`` leaves, so setting
         ``inner_max_depth`` with ``2**d <= inner_max_leaf_nodes`` makes the
         leaf limit ineffective.
-    inner_min_samples_leaf : int, default=13
+    inner_min_samples_leaf : int, default=16
         Minimum samples per inner-tree leaf.
-    inner_min_impurity_decrease : float, default=0.01
-        Minimum impurity decrease required to accept an inner split.
+    inner_min_impurity_decrease : float, default=0.05
+        Minimum normalized impurity decrease required to accept an inner split.
     inner_discretizer : {"univariate", "multivariate"}, default="multivariate"
         Strategy used to discretize continuous features into shape-function
         bins at each node: ``"univariate"`` grows an independent best-first
@@ -585,10 +586,11 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         Zero (default) disables bivariate splits. ``0.5`` is the recommended
         opt-in starting point from the default-selection study.
     pairwise_penalty : float, default=0.0
-        Constant nonnegative cost subtracted from a fitted pair's total
-        sample-weighted, output-averaged impurity improvement.
+        Nonnegative cost subtracted from a fitted pair's root-weight-normalized,
+        output-averaged impurity improvement.
     branching_penalty : float, default=0.0
-        Constant nonnegative cost per additional occupied child beyond two.
+        Nonnegative cost (in normalized impurity units) per additional occupied
+        child beyond two.
     class_weight : dict, list of dict, or None, default=None
         Per-class multipliers. A single mapping applies to every output; for
         multi-output ``y`` of shape ``(n_samples, n_outputs)``, pass a list of
@@ -672,16 +674,16 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     def __init__(
         self,
         *,
-        criterion: str = "gini",
+        criterion: str = "entropy",
         branching_factor: int = 2,
-        max_depth: int | None = 4,
+        max_depth: int | None = 6,
         max_leaf_nodes: int | None = None,
-        min_samples_leaf: int = 4,
-        min_impurity_decrease: float = 1.0,
+        min_samples_leaf: int = 16,
+        min_impurity_decrease: float = 0.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 32,
-        inner_min_samples_leaf: int = 13,
-        inner_min_impurity_decrease: float = 0.01,
+        inner_max_leaf_nodes: int = 8,
+        inner_min_samples_leaf: int = 16,
+        inner_min_impurity_decrease: float = 0.05,
         inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
@@ -903,32 +905,33 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         have fewer children. Must be at least ``2``. ``2`` reproduces a
         standard binary tree; larger values yield the ``SGT_K`` multi-way
         variant.
-    max_depth : int or None, default=4
+    max_depth : int or None, default=6
         Maximum depth of the outer tree. ``None`` means grow until another
         stopping criterion fires.
     max_leaf_nodes : int, optional
         Maximum number of leaves in the outer tree. ``None`` means unlimited.
-    min_samples_leaf : int, default=4
+    min_samples_leaf : int, default=16
         Minimum number of samples required at an outer leaf.
-    min_impurity_decrease : float, default=1.0
-        Constant nonnegative cost subtracted from total sample-weighted,
-        output-averaged impurity improvement. An outer split must have finite
+    min_impurity_decrease : float, default=0.0
+        Minimum root-weight-normalized, output-averaged impurity decrease
+        required to accept an outer split (matching ``scikit-learn``:
+        ``(W_node / W_root) * ΔH``). An outer split must have finite
         improvement after all costs strictly greater than double epsilon.
     inner_max_depth : int or None, default=None
         Maximum depth of the *inner* tree that defines the shape function on
         each feature. ``1`` corresponds to a standard CART threshold split;
         larger values produce richer shapes. ``None`` means unlimited depth,
         so ``inner_max_leaf_nodes`` alone controls the inner tree size.
-    inner_max_leaf_nodes : int, default=32
+    inner_max_leaf_nodes : int, default=8
         Maximum number of bins (leaves) the inner tree may form on a feature.
         The inner tree grows best-first until this limit. Both limits apply
         together: depth ``d`` allows at most ``2**d`` leaves, so setting
         ``inner_max_depth`` with ``2**d <= inner_max_leaf_nodes`` makes the
         leaf limit ineffective.
-    inner_min_samples_leaf : int, default=13
+    inner_min_samples_leaf : int, default=16
         Minimum samples per inner-tree leaf.
-    inner_min_impurity_decrease : float, default=0.01
-        Minimum impurity decrease required to accept an inner split.
+    inner_min_impurity_decrease : float, default=0.05
+        Minimum normalized impurity decrease required to accept an inner split.
     inner_discretizer : {"univariate", "multivariate"}, default="multivariate"
         Strategy used to discretize continuous features into shape-function
         bins at each node: ``"univariate"`` grows an independent best-first
@@ -952,10 +955,11 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         Zero (default) disables bivariate splits. ``0.5`` is the recommended
         opt-in starting point from the default-selection study.
     pairwise_penalty : float, default=0.0
-        Constant nonnegative cost subtracted from a fitted pair's total
-        sample-weighted, output-averaged impurity improvement.
+        Nonnegative cost subtracted from a fitted pair's root-weight-normalized,
+        output-averaged impurity improvement.
     branching_penalty : float, default=0.0
-        Constant nonnegative cost per additional occupied child beyond two.
+        Nonnegative cost (in normalized impurity units) per additional occupied
+        child beyond two.
 
     Attributes
     ----------
@@ -1035,14 +1039,14 @@ class SGTRegressor(RegressorMixin, BaseShapeCART):
         *,
         criterion: str = "squared_error",
         branching_factor: int = 2,
-        max_depth: int | None = 4,
+        max_depth: int | None = 6,
         max_leaf_nodes: int | None = None,
-        min_samples_leaf: int = 4,
-        min_impurity_decrease: float = 1.0,
+        min_samples_leaf: int = 16,
+        min_impurity_decrease: float = 0.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 32,
-        inner_min_samples_leaf: int = 13,
-        inner_min_impurity_decrease: float = 0.01,
+        inner_max_leaf_nodes: int = 8,
+        inner_min_samples_leaf: int = 16,
+        inner_min_impurity_decrease: float = 0.05,
         inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,

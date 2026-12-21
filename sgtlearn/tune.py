@@ -18,21 +18,31 @@ __all__ = [
     "suggested_params",
 ]
 
-_MAX_DEPTH_GRID = [4, 6, 8, 10]
-_INNER_MAX_LEAF_NODES_GRID = [2, 4, 8, 16, 32, 64]
-_MIN_SAMPLES_LEAF_GRID = [1, 2, 4, 8, 16, 32]
-_MIN_IMPURITY_DECREASE_GRID = [0.0, 0.01, 0.1, 1.0, 10.0]
-_INNER_MIN_IMPURITY_DECREASE_GRID = [0.0, 0.001, 0.01, 0.1]
+_MAX_DEPTH_GRID = [2, 4, 6, 8, 10]
+_INNER_MAX_LEAF_NODES_GRID = [2, 3, 4, 8, 16]
+_MIN_SAMPLES_LEAF_GRID = [1, 4, 16, 32, 64]
+_INNER_MIN_SAMPLES_LEAF_GRID = [2, 8, 16, 32, 64]
+_MIN_IMPURITY_DECREASE_GRID = [0.0, 1e-4, 1e-3, 5e-3, 1e-2]
+_INNER_MIN_IMPURITY_DECREASE_GRID = [0.0, 0.01, 0.05, 0.1, 0.25]
 _INNER_DISCRETIZER_GRID = ["multivariate", "univariate"]
 _PAIRWISE_CANDIDATES_GRID = [0.25, 0.5, 1.0, 2.0]
-_PENALTY_GRID = [0.0, 0.01, 0.1, 1.0]
+_PENALTY_GRID = [0.0, 1e-3, 1e-2]
 
 _LITERATI_MAX_DEPTH_GRID = [2, 3, 4, 5, 6]
 _LITERATI_MAX_ORDER_GRID = [2, 3]
-_LITERATI_PENALTY_GRID = [1e-5, 1e-4, 1e-3, 1e-2]
+_LITERATI_LAMBDA_GRID = [
+    0.0,
+    1e-6,
+    5e-5,
+    2.5e-4,
+    5e-4,
+    1e-3,
+    2.5e-3,
+    5e-3,
+    1e-2,
+]
 _LITERATI_N_CANDIDATES_GRID: list[tuple[int, int]] = [
     (4, 4),
-    (8, 4),
     (8, 8),
     (16, 8),
     (16, 16),
@@ -54,7 +64,7 @@ def suggested_params(*, use_bivariate: bool = False) -> list[dict[str, list[Any]
         "max_depth": list(_MAX_DEPTH_GRID),
         "inner_max_leaf_nodes": list(_INNER_MAX_LEAF_NODES_GRID),
         "min_samples_leaf": list(_MIN_SAMPLES_LEAF_GRID),
-        "inner_min_samples_leaf": list(_MIN_SAMPLES_LEAF_GRID),
+        "inner_min_samples_leaf": list(_INNER_MIN_SAMPLES_LEAF_GRID),
         "min_impurity_decrease": list(_MIN_IMPURITY_DECREASE_GRID),
         "inner_min_impurity_decrease": list(_INNER_MIN_IMPURITY_DECREASE_GRID),
         "inner_discretizer": list(_INNER_DISCRETIZER_GRID),
@@ -102,8 +112,8 @@ def suggest_params(
         ),
         "inner_min_samples_leaf": trial.suggest_int(
             "inner_min_samples_leaf",
-            _MIN_SAMPLES_LEAF_GRID[0],
-            _MIN_SAMPLES_LEAF_GRID[-1],
+            _INNER_MIN_SAMPLES_LEAF_GRID[0],
+            _INNER_MIN_SAMPLES_LEAF_GRID[-1],
             log=True,
         ),
         "min_impurity_decrease": trial.suggest_categorical(
@@ -143,15 +153,15 @@ def suggested_literati_params() -> list[dict[str, list[Any]]]:
         "max_depth": list(_LITERATI_MAX_DEPTH_GRID),
         "max_order": list(_LITERATI_MAX_ORDER_GRID),
         "n_candidates_list": list(_LITERATI_N_CANDIDATES_GRID),
-        "inner_discretizer": list(_INNER_DISCRETIZER_GRID),
+        "inner_discretizer": ["multivariate"],
     }
     return [
         {
             **base,
             "lambda_": [lam],
-            "alpha_": [a for a in _LITERATI_PENALTY_GRID if a <= lam],
+            "alpha_": [0.0] if lam == 0.0 else [0.0, lam],
         }
-        for lam in _LITERATI_PENALTY_GRID
+        for lam in _LITERATI_LAMBDA_GRID
     ]
 
 
@@ -159,23 +169,25 @@ def suggest_literati_params(trial: Trial | FixedTrial) -> dict[str, Any]:
     """Return suggested keyword arguments for a Literati classifier or regressor.
 
     Accepts an Optuna ``Trial`` or ``FixedTrial``. Reconstruct using
-    ``FixedTrial(best_trial.params)``. Enforces ``1e-5 <= alpha_ <= lambda_``
+    ``FixedTrial(best_trial.params)``. Enforces ``1e-6 <= alpha_ <= lambda_``
     via a per-order ratio ``alpha_ratio_order_{2|3}`` and maps categorical
     string keys to ``n_candidates_list`` tuples.
     """
     max_order = trial.suggest_int(
         "max_order", _LITERATI_MAX_ORDER_GRID[0], _LITERATI_MAX_ORDER_GRID[-1]
     )
+    lam_low = _LITERATI_LAMBDA_GRID[1]
+    lam_high = _LITERATI_LAMBDA_GRID[-1]
     lambda_ = trial.suggest_float(
         "lambda_",
-        _LITERATI_PENALTY_GRID[0],
-        _LITERATI_PENALTY_GRID[-1],
+        lam_low,
+        lam_high,
         log=True,
     )
     alpha_ratio = trial.suggest_float(
         f"alpha_ratio_order_{max_order}", 1e-3, 1.0, log=True
     )
-    alpha_ = max(_LITERATI_PENALTY_GRID[0], lambda_ * alpha_ratio)
+    alpha_ = max(lam_low, lambda_ * alpha_ratio)
     n_candidates_key = trial.suggest_categorical(
         "n_candidates_list", list(_LITERATI_N_CANDIDATES_CHOICES)
     )
@@ -189,7 +201,5 @@ def suggest_literati_params(trial: Trial | FixedTrial) -> dict[str, Any]:
         "lambda_": lambda_,
         "alpha_": alpha_,
         "n_candidates_list": _LITERATI_N_CANDIDATES_CHOICES[n_candidates_key],
-        "inner_discretizer": trial.suggest_categorical(
-            "inner_discretizer", _INNER_DISCRETIZER_GRID
-        ),
+        "inner_discretizer": "multivariate",
     }

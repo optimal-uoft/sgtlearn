@@ -92,7 +92,7 @@ def _base_kwargs(estimator_cls: type, **overrides: Any) -> dict[str, Any]:
 def test_clone_and_get_params_roundtrip(estimator_cls: type) -> None:
     default_params = estimator_cls().get_params()
     assert default_params["inner_discretizer"] == "multivariate"
-    assert default_params["inner_max_leaf_nodes"] == 32
+    assert default_params["inner_max_leaf_nodes"] == 8
 
     for mode in ("univariate", "multivariate"):
         est = estimator_cls(inner_discretizer=mode)

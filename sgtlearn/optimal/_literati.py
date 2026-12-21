@@ -12,13 +12,13 @@ from sklearn.utils.validation import check_is_fitted, validate_data
 class _BaseLiterati(BaseEstimator):
     def __init__(
         self,
-        max_depth=4,
-        lambda_=0.0,
-        alpha_=0.0,
-        max_order=1,
+        max_depth=5,
+        lambda_=1e-5,
+        alpha_=1e-5,
+        max_order=2,
         time_limit=300.0,
         max_iter=-1,
-        n_candidates_list=None,
+        n_candidates_list=(8, 8),
         use_cache=True,
         memory_limit=-1.0,
         n_jobs=-1,
@@ -229,23 +229,23 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
 
     Parameters
     ----------
-    max_depth : int, default=4
+    max_depth : int, default=5
         Maximum depth of the tree.
-    lambda_ : float, default=0.0
+    lambda_ : float, default=1e-5
         Nonnegative per-split complexity penalty, normalized per sample.
-    alpha_ : float, default=0.0
+    alpha_ : float, default=1e-5
         Nonnegative penalty per extra change point beyond the first
         (active when ``max_order > 1``), normalized per sample.
-    max_order : int, default=1
+    max_order : int, default=2
         Maximum number of change points per split (``>= 1``).
     time_limit : float, default=300.0
         Search time budget in seconds (must be positive).
     max_iter : int, default=-1
         Maximum AO* node expansions. ``-1`` removes the expansion limit.
-    n_candidates_list : int or sequence of int, optional
+    n_candidates_list : int or sequence of int, default=(8, 8)
         Adaptive CART candidate budget per depth level from the root down, or
-        a single integer reused at every level. Defaults to ``16`` per level
-        (clamped below by ``max_order``).
+        a single integer reused at every level. ``None`` falls back to ``16``
+        per level; shorter sequences pad deeper levels with ``max_order``.
     use_cache : bool, default=True
         Whether to cache solved subproblems during AO* search.
     memory_limit : float, default=-1.0
@@ -390,23 +390,23 @@ class LiteratiRegressor(RegressorMixin, _BaseLiterati):
 
     Parameters
     ----------
-    max_depth : int, default=4
+    max_depth : int, default=5
         Maximum depth of the tree.
-    lambda_ : float, default=0.0
+    lambda_ : float, default=1e-5
         Nonnegative per-split complexity penalty, normalized per sample.
-    alpha_ : float, default=0.0
+    alpha_ : float, default=1e-5
         Nonnegative penalty per extra change point beyond the first
         (active when ``max_order > 1``), normalized per sample.
-    max_order : int, default=1
+    max_order : int, default=2
         Maximum number of change points per split (``>= 1``).
     time_limit : float, default=300.0
         Search time budget in seconds (must be positive).
     max_iter : int, default=-1
         Maximum AO* node expansions. ``-1`` removes the expansion limit.
-    n_candidates_list : int or sequence of int, optional
+    n_candidates_list : int or sequence of int, default=(8, 8)
         Adaptive CART candidate budget per depth level from the root down, or
-        a single integer reused at every level. Defaults to ``16`` per level
-        (clamped below by ``max_order``).
+        a single integer reused at every level. ``None`` falls back to ``16``
+        per level; shorter sequences pad deeper levels with ``max_order``.
     use_cache : bool, default=True
         Whether to cache solved subproblems during AO* search.
     memory_limit : float, default=-1.0
