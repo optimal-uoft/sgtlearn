@@ -31,6 +31,22 @@ public:
                      const arma::Row<float> &sampleWeights = arma::Row<float>()) = 0;
 
   /**
+   * Soft-probability overload.
+   *
+   * @param yProbs            class probability matrix, shape
+   *                          ``(sum(nClassesPerOutput), nSamples)``; column
+   *                          ``j`` stores concatenated per-output class
+   *                          distributions for sample ``j``.
+   * @param nClassesPerOutput number of classes for each output.
+   */
+  virtual void Train(const arma::fmat &X, arma::uvec &features,
+                     const arma::mat &yProbs,
+                     const std::vector<size_t> &nClassesPerOutput,
+                     size_t minLeafSize, double minGainSplit, size_t maxDepth,
+                     size_t maxLeafNodes,
+                     const arma::Row<float> &sampleWeights = arma::Row<float>()) = 0;
+
+  /**
    * Convenience overload for a single output (or the same class count across a
    * ``y`` with ``nOutputs`` rows): expands ``numClasses`` to one entry per
    * output row of ``y`` and forwards to the multi-output ``Train``.

@@ -14,10 +14,24 @@ std::vector<std::vector<double>> CategoricalClassificationSplitter::classCounts(
   std::vector<std::vector<double>> counts(nOutputs_);
   for (size_t o = 0; o < nOutputs_; ++o)
     counts[o].assign(classesPerOutput_[o], 0.0);
-  for (size_t i : samples) {
-    const double w = static_cast<double>(sampleWeights(i));
-    for (size_t o = 0; o < nOutputs_; ++o)
-      counts[o][y_(o, i)] += w;
+  if (yProbs_) {
+    for (size_t i : samples) {
+      const double w = static_cast<double>(sampleWeights(i));
+      const double *pCol = yProbs_->colptr(static_cast<arma::uword>(i));
+      for (size_t o = 0; o < nOutputs_; ++o) {
+        const size_t K = classesPerOutput_[o];
+        const double *pOut = pCol + outputOffsets_[o];
+        double *dst = counts[o].data();
+        for (size_t c = 0; c < K; ++c)
+          dst[c] += w * pOut[c];
+      }
+    }
+  } else {
+    for (size_t i : samples) {
+      const double w = static_cast<double>(sampleWeights(i));
+      for (size_t o = 0; o < nOutputs_; ++o)
+        counts[o][(*y_)(o, i)] += w;
+    }
   }
   return counts;
 }

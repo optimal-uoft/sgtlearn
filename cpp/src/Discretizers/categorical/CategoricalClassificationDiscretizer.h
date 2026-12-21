@@ -45,6 +45,12 @@ public:
              double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
              const arma::Row<float> &sampleWeights = arma::Row<float>()) override;
 
+  void Train(const arma::fmat &X, arma::uvec &features,
+             const arma::mat &yProbs,
+             const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
+             double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
+             const arma::Row<float> &sampleWeights = arma::Row<float>()) override;
+
 private:
   LearningCriterion criterion_;
 };

@@ -30,8 +30,11 @@ class ThresholdUnivariateDiscretizer final
     : public UnivariateDiscretizer<std::vector<double>> {
 public:
   /**
-   * @tparam Target ``size_t`` for classification (``classesPerOutput`` non-empty)
-   *                or ``float`` for regression.
+   * @tparam Target ``size_t`` for hard-label classification
+   *                (``classesPerOutput`` non-empty), ``double`` for
+   *                soft-probability classification (``y`` has shape
+   *                ``(sum(classesPerOutput), nSamples)``), or ``float`` for
+   *                regression.
    * @param featureIdx             raw feature row index in ``X``.
    * @param sortedFiniteThresholds strictly ascending finite cut thresholds.
    * @param rootThreshold          primary cut for ``rootBinAssignments``
@@ -57,7 +60,22 @@ public:
     numLeaves_ = thresholds_.size();
 
     const size_t nSamples = static_cast<size_t>(X.n_cols);
-    const size_t nOutputs = static_cast<size_t>(y.n_rows);
+    const size_t nOutputs =
+        std::is_same_v<Target, double> ? classesPerOutput.size()
+                                       : static_cast<size_t>(y.n_rows);
+    std::vector<size_t> outputOffsets;
+    if constexpr (std::is_same_v<Target, double>) {
+      outputOffsets.resize(nOutputs);
+      size_t totalClasses = 0;
+      for (size_t o = 0; o < nOutputs; ++o) {
+        outputOffsets[o] = totalClasses;
+        totalClasses += classesPerOutput[o];
+      }
+      if (nOutputs == 0 || y.n_rows != totalClasses)
+        throw std::invalid_argument(
+            "ThresholdUnivariateDiscretizer: yProbs rows must equal "
+            "sum(classesPerOutput)");
+    }
     const bool hasWeights = weights.n_elem > 0;
     const size_t nanBin = numLeaves_;
 
@@ -81,7 +99,9 @@ public:
       leafStats_[b].resize(nOutputs);
       for (size_t o = 0; o < nOutputs; ++o) {
         const size_t statLen =
-            std::is_same_v<Target, size_t> ? classesPerOutput.at(o) : 2;
+            (std::is_same_v<Target, size_t> || std::is_same_v<Target, double>)
+                ? classesPerOutput.at(o)
+                : 2;
         leafStats_[b][o].assign(statLen, 0.0);
       }
       leafNumSamples_[b] = inSampleDiscretizations_[b].size();
@@ -91,16 +111,27 @@ public:
                 ? static_cast<double>(weights(static_cast<arma::uword>(sample)))
                 : 1.0;
         leafNodeWeights_[b] += w;
-        for (size_t o = 0; o < nOutputs; ++o) {
-          if constexpr (std::is_same_v<Target, size_t>) {
-            leafStats_[b][o][y(static_cast<arma::uword>(o),
-                               static_cast<arma::uword>(sample))] += w;
-          } else {
-            const double value = static_cast<double>(
-                y(static_cast<arma::uword>(o),
-                  static_cast<arma::uword>(sample)));
-            leafStats_[b][o][0] += w * value;
-            leafStats_[b][o][1] += w * value * value;
+        if constexpr (std::is_same_v<Target, double>) {
+          const double *pCol = y.colptr(static_cast<arma::uword>(sample));
+          for (size_t o = 0; o < nOutputs; ++o) {
+            const size_t K = classesPerOutput[o];
+            const double *pOut = pCol + outputOffsets[o];
+            double *dst = leafStats_[b][o].data();
+            for (size_t c = 0; c < K; ++c)
+              dst[c] += w * pOut[c];
+          }
+        } else {
+          for (size_t o = 0; o < nOutputs; ++o) {
+            if constexpr (std::is_same_v<Target, size_t>) {
+              leafStats_[b][o][y(static_cast<arma::uword>(o),
+                                 static_cast<arma::uword>(sample))] += w;
+            } else {
+              const double value = static_cast<double>(
+                  y(static_cast<arma::uword>(o),
+                    static_cast<arma::uword>(sample)));
+              leafStats_[b][o][0] += w * value;
+              leafStats_[b][o][1] += w * value * value;
+            }
           }
         }
       }

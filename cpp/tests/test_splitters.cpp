@@ -221,3 +221,85 @@ TEST_CASE("Splitter findBestSplit returns false when leaf too small") {
   UnivariateSplitCandidate root = splitter.makeRoot();
   REQUIRE_FALSE(splitter.findBestSplit(root, 2));
 }
+
+TEST_CASE("GiniSplitter and EntropySplitter soft probabilities match one-hot hard labels") {
+  arma::frowvec X{{1.F, 2.F, 3.F, 4.F, 5.F, 6.F}};
+  arma::Mat<size_t> y(2, 6);
+  y(0, 0) = 0; y(0, 1) = 0; y(0, 2) = 1; y(0, 3) = 1; y(0, 4) = 1; y(0, 5) = 0;
+  y(1, 0) = 0; y(1, 1) = 1; y(1, 2) = 2; y(1, 3) = 2; y(1, 4) = 2; y(1, 5) = 1;
+  arma::frowvec w{{1.F, 2.F, 0.5F, 1.5F, 3.F, 0.75F}};
+  const std::vector<size_t> classes{2, 3};
+
+  arma::mat yProbs(5, 6, arma::fill::zeros);
+  for (arma::uword i = 0; i < 6; ++i) {
+    yProbs(y(0, i), i) = 1.0;
+    yProbs(2 + y(1, i), i) = 1.0;
+  }
+
+  {
+    GiniSplitter hard(X, w, y, classes);
+    GiniSplitter soft(X, w, yProbs, classes);
+    auto rH = hard.makeRoot();
+    auto rS = soft.makeRoot();
+    REQUIRE_THAT(rS.score, WithinAbs(rH.score, 1e-12));
+    REQUIRE(hard.findBestSplit(rH, 2) == soft.findBestSplit(rS, 2));
+    REQUIRE_THAT(rS.threshold, WithinAbs(rH.threshold, 1e-12));
+    REQUIRE_THAT(rS.informationGain, WithinAbs(rH.informationGain, 1e-12));
+  }
+  {
+    EntropySplitter hard(X, w, y, classes);
+    EntropySplitter soft(X, w, yProbs, classes);
+    auto rH = hard.makeRoot();
+    auto rS = soft.makeRoot();
+    REQUIRE_THAT(rS.score, WithinAbs(rH.score, 1e-12));
+    REQUIRE(hard.findBestSplit(rH, 2) == soft.findBestSplit(rS, 2));
+    REQUIRE_THAT(rS.threshold, WithinAbs(rH.threshold, 1e-12));
+    REQUIRE_THAT(rS.informationGain, WithinAbs(rH.informationGain, 1e-12));
+  }
+}
+
+TEST_CASE("GiniSplitter and EntropySplitter exact impurities on soft probabilities") {
+  arma::frowvec X{{1.F, 2.F, 10.F, 11.F}};
+  // Left block: [0.8, 0.2], [0.8, 0.2] -> avg [0.8, 0.2]
+  // Right block: [0.1, 0.9], [0.1, 0.9] -> avg [0.1, 0.9]
+  // Root avg: [0.45, 0.55]
+  arma::mat yProbs(2, 4);
+  yProbs(0, 0) = 0.8; yProbs(1, 0) = 0.2;
+  yProbs(0, 1) = 0.8; yProbs(1, 1) = 0.2;
+  yProbs(0, 2) = 0.1; yProbs(1, 2) = 0.9;
+  yProbs(0, 3) = 0.1; yProbs(1, 3) = 0.9;
+  arma::frowvec w = unitWeights(4);
+
+  const double expectedRootGini = 1.0 - (0.45 * 0.45 + 0.55 * 0.55);
+  const double expectedLeftGini = 1.0 - (0.8 * 0.8 + 0.2 * 0.2);
+  const double expectedRightGini = 1.0 - (0.1 * 0.1 + 0.9 * 0.9);
+  const double expectedGiniGain =
+      expectedRootGini - 0.5 * (expectedLeftGini + expectedRightGini);
+
+  GiniSplitter gs(X, w, yProbs, {2});
+  auto gRoot = gs.makeRoot();
+  REQUIRE_THAT(gRoot.score, WithinAbs(expectedRootGini, 1e-12));
+  REQUIRE(gs.findBestSplit(gRoot, 1));
+  REQUIRE_THAT(gRoot.threshold, WithinAbs(6.0, 1e-6));
+  REQUIRE_THAT(gRoot.leftScore, WithinAbs(expectedLeftGini, 1e-12));
+  REQUIRE_THAT(gRoot.rightScore, WithinAbs(expectedRightGini, 1e-12));
+  REQUIRE_THAT(gRoot.informationGain, WithinAbs(expectedGiniGain, 1e-12));
+
+  auto binEntropy = [](double p) {
+    return -(p * std::log2(p) + (1.0 - p) * std::log2(1.0 - p));
+  };
+  const double expectedRootH = binEntropy(0.45);
+  const double expectedLeftH = binEntropy(0.8);
+  const double expectedRightH = binEntropy(0.1);
+  const double expectedHGain =
+      expectedRootH - 0.5 * (expectedLeftH + expectedRightH);
+
+  EntropySplitter es(X, w, yProbs, {2});
+  auto eRoot = es.makeRoot();
+  REQUIRE_THAT(eRoot.score, WithinAbs(expectedRootH, 1e-12));
+  REQUIRE(es.findBestSplit(eRoot, 1));
+  REQUIRE_THAT(eRoot.threshold, WithinAbs(6.0, 1e-6));
+  REQUIRE_THAT(eRoot.leftScore, WithinAbs(expectedLeftH, 1e-12));
+  REQUIRE_THAT(eRoot.rightScore, WithinAbs(expectedRightH, 1e-12));
+  REQUIRE_THAT(eRoot.informationGain, WithinAbs(expectedHGain, 1e-12));
+}

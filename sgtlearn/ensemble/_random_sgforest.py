@@ -49,18 +49,23 @@ def _parallel_fit_tree(
     n_samples: int,
     n_bootstrap: int,
     X: np.ndarray,
-    y: np.ndarray,
+    y: Any,
     sample_weight: np.ndarray | None,
     tree_kw: dict[str, Any],
     tree_factory: Any,
     processed_features: ProcessedFeatures | None,
+    *,
+    is_probs: bool = False,
 ) -> Any:
     """Fit one bootstrapped (or full) base tree; module-level for ``joblib`` workers."""
     if bootstrap:
         boot_rng = check_random_state(tree_seed)
         indices = boot_rng.randint(0, n_samples, n_bootstrap, dtype=np.int32)
         X_b = X[indices]
-        y_b = y[indices]
+        if is_probs and isinstance(y, list):
+            y_b = [p[indices] for p in y]
+        else:
+            y_b = y[indices]
         sw_b = None if sample_weight is None else sample_weight[indices]
     else:
         X_b, y_b = X, y
@@ -69,13 +74,23 @@ def _parallel_fit_tree(
     est = tree_factory(tree_seed, tree_kw)
     token = _suppress_mae_cd_warning.set(True)
     try:
-        est.fit(
-            X_b,
-            y_b,
-            sample_weight=sw_b,
-            processed_features=processed_features,
-            check_input=False,
-        )
+        if is_probs:
+            est.fit(
+                X_b,
+                y=None,
+                y_probs=y_b,
+                sample_weight=sw_b,
+                processed_features=processed_features,
+                check_input=False,
+            )
+        else:
+            est.fit(
+                X_b,
+                y_b,
+                sample_weight=sw_b,
+                processed_features=processed_features,
+                check_input=False,
+            )
     finally:
         _suppress_mae_cd_warning.reset(token)
     return est
@@ -176,6 +191,73 @@ class RandomSGForest(BaseEstimator, ABC):
     def _make_tree(self, tree_seed: int, tree_kw: dict[str, Any]) -> Any:
         """Construct an unfitted base estimator for one forest tree."""
 
+    def _fit_validated(
+        self,
+        *,
+        X32: np.ndarray,
+        y_target: Any,
+        sw: np.ndarray | None,
+        n_outputs: int,
+        column_names: list[str] | None,
+        feature_dict: Mapping[int | str, Sequence[int | str]] | None,
+        processed_features: ProcessedFeatures | None,
+        is_probs: bool = False,
+    ) -> None:
+        self.n_outputs_ = n_outputs
+        self.n_features_in_ = X32.shape[1]
+        self.feature_names_in_ = (
+            np.asarray(column_names, dtype=object)
+            if column_names is not None
+            else None
+        )
+
+        self.processed_features_ = _configure_processed_features(
+            self.n_features_in_,
+            feature_dict=feature_dict,
+            processed_features=processed_features,
+            column_names=column_names,
+        )
+
+        n_samples = X32.shape[0]
+        n_bootstrap = _n_samples_bootstrap(n_samples, self.max_samples)
+        rng = check_random_state(self.random_state)
+
+        tree_kw = self._tree_kwargs()
+        _warn_if_mae_cd_disabled(self.criterion)
+        tree_seeds = [
+            int(rng.randint(np.iinfo(np.int32).max))
+            for _ in range(int(self.n_estimators))
+        ]
+
+        fit_args = (
+            bool(self.bootstrap),
+            n_samples,
+            n_bootstrap,
+            X32,
+            y_target,
+            sw,
+            tree_kw,
+            self._make_tree,
+            self.processed_features_,
+        )
+
+        n_jobs_req = 1 if self.n_jobs is None else self.n_jobs
+        n_jobs = effective_n_jobs(n_jobs_req)
+        if n_jobs == 1:
+            self.estimators_ = [
+                _parallel_fit_tree(ts, *fit_args, is_probs=is_probs)
+                for ts in tree_seeds
+            ]
+        else:
+            self.estimators_ = Parallel(
+                n_jobs=n_jobs,
+                verbose=int(self.verbose),
+                prefer="threads",
+            )(
+                delayed(_parallel_fit_tree)(ts, *fit_args, is_probs=is_probs)
+                for ts in tree_seeds
+            )
+
     def fit(
         self,
         X: np.ndarray,
@@ -220,58 +302,19 @@ class RandomSGForest(BaseEstimator, ABC):
         with _restore_on_error(self):
             column_names = _column_names_from_X(X)
             # Checks every row up front: bootstrap samples may skip some.
-            X32, y, sw = self._check_X_y(X, y, sample_weight)
-            y_arr = np.asarray(y)
-            self.n_outputs_ = 1 if y_arr.ndim == 1 else y_arr.shape[1]
-            self.n_features_in_ = X32.shape[1]
-            self.feature_names_in_ = (
-                np.asarray(column_names, dtype=object)
-                if column_names is not None
-                else None
-            )
-
-            self.processed_features_ = _configure_processed_features(
-                self.n_features_in_,
+            X32, y_checked, sw = self._check_X_y(X, y, sample_weight)
+            y_arr = np.asarray(y_checked)
+            n_outputs = 1 if y_arr.ndim == 1 else y_arr.shape[1]
+            self._fit_validated(
+                X32=X32,
+                y_target=y_checked,
+                sw=sw,
+                n_outputs=n_outputs,
+                column_names=column_names,
                 feature_dict=feature_dict,
                 processed_features=processed_features,
-                column_names=column_names,
+                is_probs=False,
             )
-
-            n_samples = X32.shape[0]
-            n_bootstrap = _n_samples_bootstrap(n_samples, self.max_samples)
-            rng = check_random_state(self.random_state)
-
-            tree_kw = self._tree_kwargs()
-            _warn_if_mae_cd_disabled(self.criterion)
-            tree_seeds = [
-                int(rng.randint(np.iinfo(np.int32).max))
-                for _ in range(int(self.n_estimators))
-            ]
-
-            fit_args = (
-                bool(self.bootstrap),
-                n_samples,
-                n_bootstrap,
-                X32,
-                y,
-                sw,
-                tree_kw,
-                self._make_tree,
-                self.processed_features_,
-            )
-
-            n_jobs_req = 1 if self.n_jobs is None else self.n_jobs
-            n_jobs = effective_n_jobs(n_jobs_req)
-            if n_jobs == 1:
-                self.estimators_ = [
-                    _parallel_fit_tree(ts, *fit_args) for ts in tree_seeds
-                ]
-            else:
-                self.estimators_ = Parallel(
-                    n_jobs=n_jobs,
-                    verbose=int(self.verbose),
-                    prefer="threads",
-                )(delayed(_parallel_fit_tree)(ts, *fit_args) for ts in tree_seeds)
 
         return self
 

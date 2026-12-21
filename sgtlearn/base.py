@@ -29,6 +29,7 @@ from sgtlearn._multioutput import (
     unwrap_classifier_public_attrs,
 )
 from sgtlearn._weights import (
+    apply_class_weight_to_probs,
     effective_sample_weight_classification,
     normalize_sample_weight,
 )
@@ -153,6 +154,91 @@ def _validate_classification_X_y(
         sample_weight, y_enc, class_weight, classes_list, X32.shape[0]
     )
     return X32, y_out, y_enc, encoders, classes_list, n_classes_list, sw
+
+
+def _split_y_probs_outputs(y_probs: Any) -> list[Any]:
+    """Normalize ``y_probs`` to a list of per-output 2-D array-likes."""
+    if (
+        isinstance(y_probs, (list, tuple))
+        and len(y_probs) > 0
+        and any(np.asarray(item).ndim >= 2 for item in y_probs)
+    ):
+        return list(y_probs)
+    return [y_probs]
+
+
+def _pack_native_y_probs(probs_list: Sequence[np.ndarray]) -> np.ndarray:
+    """Return C-contiguous float64 ``(n_samples, sum(n_classes))`` (zero-copy if 1 output)."""
+    if len(probs_list) == 1:
+        return np.ascontiguousarray(probs_list[0], dtype=np.float64)
+    return np.ascontiguousarray(np.hstack(probs_list), dtype=np.float64)
+
+
+def _validate_classification_X_y_probs(
+    X: Any,
+    y_probs: Any,
+    sample_weight: Any,
+    *,
+    class_weight: Any,
+    estimator_name: str,
+) -> tuple[
+    np.ndarray,
+    list[np.ndarray],
+    list[Any],
+    list[np.ndarray],
+    list[int],
+    np.ndarray | None,
+]:
+    with np.errstate(over="ignore"):
+        X32 = check_array(
+            X,
+            accept_sparse=False,
+            dtype=np.float32,
+            order="C",
+            ensure_all_finite="allow-nan",
+        )
+    n_samples = X32.shape[0]
+    raw_list = _split_y_probs_outputs(y_probs)
+    probs_list: list[np.ndarray] = []
+    for raw_p in raw_list:
+        p = check_array(
+            raw_p,
+            accept_sparse=False,
+            dtype=np.float64,
+            order="C",
+            ensure_all_finite=True,
+        )
+        if p.shape[0] != n_samples:
+            raise ValueError(
+                "X and y_probs must have the same number of samples "
+                f"(got {n_samples} and {p.shape[0]})."
+            )
+        if p.shape[1] < 2:
+            raise ValueError(
+                f"{estimator_name} requires at least two classes per output."
+            )
+        if np.any(p < 0.0):
+            raise ValueError("y_probs must be non-negative.")
+        row_sums = p.sum(axis=1)
+        if not np.allclose(row_sums, 1.0, atol=1e-5, rtol=1e-5):
+            raise ValueError("Each row of y_probs must sum to 1.")
+        if np.max(np.abs(row_sums - 1.0)) > 1e-12:
+            p = np.ascontiguousarray(p / row_sums[:, None], dtype=np.float64)
+        probs_list.append(p)
+
+    n_classes_list = [int(p.shape[1]) for p in probs_list]
+    classes_list = [np.arange(k, dtype=np.int64) for k in n_classes_list]
+    encoders: list[Any] = [_IdentityLabelEncoder(c) for c in classes_list]
+
+    sw: np.ndarray | None
+    if class_weight is not None:
+        probs_list, sw = apply_class_weight_to_probs(
+            sample_weight, probs_list, class_weight, classes_list
+        )
+    else:
+        sw = normalize_sample_weight(sample_weight, n_samples)
+
+    return X32, probs_list, encoders, classes_list, n_classes_list, sw
 
 
 def _check_regression_X_y(X: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -648,6 +734,11 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     Upadhya, N. and Cohen, E. "Empowering Decision Trees via Shape Function
     Branching." NeurIPS, 2025.
 
+    McTavish, H., Kerrigan, D., Barr, B., Sharpe, S., and Nguyen, N. H.
+    "Distilling Tabular Foundation Models to Simple Decision Trees."
+    NeurIPS, 2026. https://neurips.cc/virtual/2026/loc/atlanta/171760
+    (adapted for native ``y_probs`` distillation).
+
     See Also
     --------
     SGTRegressor : Regression counterpart.
@@ -720,24 +811,35 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
     def fit(
         self,
         X: np.ndarray,
-        y: np.ndarray,
+        y: np.ndarray | None = None,
         sample_weight: np.ndarray | None = None,
         *,
+        y_probs: np.ndarray | Sequence[np.ndarray] | None = None,
         feature_dict: Mapping[int | str, Sequence[int | str]] | None = None,
         processed_features: ProcessedFeatures | None = None,
         check_input: bool = True,
     ) -> SGTClassifier:
-        """Fit the tree on ``X`` and class labels ``y``.
+        """Fit the tree on ``X`` and either hard labels ``y`` or soft ``y_probs``.
+
+        Exactly one of ``y`` or ``y_probs`` must be provided.
 
         Parameters
         ----------
         X : array-like of shape (n_samples, n_features)
             Training features.
-        y : array-like of shape (n_samples,) or (n_samples, n_outputs)
+        y : array-like of shape (n_samples,) or (n_samples, n_outputs), optional
             Target class labels. Multi-output ``y`` trains one joint tree;
-            outer impurity is averaged across outputs.
+            outer impurity is averaged across outputs. Must be ``None`` when
+            ``y_probs`` is provided.
         sample_weight : array-like of shape (n_samples,), optional
             Per-sample weights.
+        y_probs : array-like of shape (n_samples, n_classes) or sequence of \
+                such arrays, optional
+            Soft target class probability distributions used directly in
+            Gini/entropy calculations without sample duplication. Rows must be
+            finite, non-negative, and sum to ``1``. Pass a sequence of 2-D
+            arrays for multi-output targets. Must be ``None`` when ``y`` is
+            provided.
         feature_dict : mapping, optional
             ``{logical_name: [columns]}`` grouping of columns into logical
             features. Keys are ``int`` or ``str`` logical names. Values are
@@ -751,16 +853,86 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             Pre-resolved features from :func:`configure_feature_dict` (for
             ensembles that should resolve features once).
         check_input : bool, default=True
-            If ``False``, ``X`` and ``y`` are not validated (for callers that
-            already ran :func:`~sklearn.utils.check_X_y`). The caller must then
-            pass ``y`` as integer codes ``0 .. n_classes - 1`` and preset
-            ``classes_`` and ``n_classes_``.
+            If ``False``, ``X`` and targets are not validated (for callers that
+            already ran validation). The caller must then pass integer codes
+            ``0 .. n_classes - 1`` (or validated float64 probability matrices)
+            and preset ``classes_`` and ``n_classes_``.
         """
+        if (y is None) == (y_probs is None):
+            if y is None:
+                raise ValueError("Either y or y_probs must be provided.")
+            raise ValueError("Specify exactly one of y or y_probs, not both.")
+
         column_names = _column_names_from_X(X)
+        use_probs = y_probs is not None
 
         # Validate and fit into locals; ``self`` changes only once the new
         # tree is trained, so a rejected refit leaves a fitted model intact.
-        if check_input:
+        y_enc: np.ndarray | None = None
+        probs_list: list[np.ndarray] | None = None
+        if use_probs:
+            if check_input:
+                X32, probs_list, encoders, classes_list, n_classes_list, sw = (
+                    _validate_classification_X_y_probs(
+                        X,
+                        y_probs,
+                        sample_weight,
+                        class_weight=self.class_weight,
+                        estimator_name="SGTClassifier",
+                    )
+                )
+                n_outputs = len(probs_list)
+            else:
+                preset_classes = getattr(self, "classes_", None)
+                preset_n_classes = getattr(self, "n_classes_", None)
+                if preset_classes is None or preset_n_classes is None:
+                    raise ValueError(
+                        "SGTClassifier.fit(check_input=False) requires classes_ and "
+                        "n_classes_ to be set by the caller before fit."
+                    )
+                X32 = _as_native_X(np.asarray(X))
+                probs_list = [
+                    np.ascontiguousarray(p, dtype=np.float64)
+                    for p in _split_y_probs_outputs(y_probs)
+                ]
+                n_outputs = len(probs_list)
+                if n_outputs == 1 and not isinstance(preset_classes, (list, tuple)):
+                    classes_list = [np.asarray(preset_classes)]
+                    n_classes_list = [int(preset_n_classes)]
+                else:
+                    classes_list = [np.asarray(c) for c in preset_classes]
+                    n_classes_list = [int(k) for k in np.atleast_1d(preset_n_classes)]
+                    if (
+                        len(classes_list) != n_outputs
+                        or len(n_classes_list) != n_outputs
+                    ):
+                        raise ValueError(
+                            "SGTClassifier.fit(check_input=False) requires one "
+                            f"classes_ and n_classes_ entry per output; y_probs has "
+                            f"{n_outputs} outputs."
+                        )
+                if any(k < 2 for k in n_classes_list):
+                    raise ValueError(
+                        "SGTClassifier requires at least two classes per output."
+                    )
+                for o, p in enumerate(probs_list):
+                    if p.ndim != 2 or p.shape[0] != X32.shape[0]:
+                        raise ValueError(
+                            "X and y_probs must have the same number of samples."
+                        )
+                    if p.shape[1] != n_classes_list[o]:
+                        raise ValueError(
+                            f"y_probs output {o} has {p.shape[1]} columns, "
+                            f"expected {n_classes_list[o]}."
+                        )
+                encoders = [_IdentityLabelEncoder(c) for c in classes_list]
+                if self.class_weight is not None:
+                    probs_list, sw = apply_class_weight_to_probs(
+                        sample_weight, probs_list, self.class_weight, classes_list
+                    )
+                else:
+                    sw = normalize_sample_weight(sample_weight, X32.shape[0])
+        elif check_input:
             X32, y, y_enc, encoders, classes_list, n_classes_list, sw = (
                 _validate_classification_X_y(
                     X,
@@ -830,8 +1002,16 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             **native_kwargs,
         )
 
-        y_u = native_y_array(y_enc, dtype=np.uint64)
-        est.fit(X32, y_u, sample_weight=sw, features=resolved_features.to_native())
+        if use_probs:
+            assert probs_list is not None
+            y_probs_native = _pack_native_y_probs(probs_list)
+            est.fit_probs(
+                X32, y_probs_native, sample_weight=sw, features=resolved_features.to_native()
+            )
+        else:
+            assert y_enc is not None
+            y_u = native_y_array(y_enc, dtype=np.uint64)
+            est.fit(X32, y_u, sample_weight=sw, features=resolved_features.to_native())
 
         self._commit_fit(
             est=est,

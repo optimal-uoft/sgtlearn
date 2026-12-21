@@ -41,25 +41,49 @@ public:
     for (size_t i = finiteCount; i < sorted.order.n_elem; ++i)
       inSampleDiscretizations_.back().push_back(sorted.order(i));
 
+    const size_t nOutputs =
+        std::is_same_v<Target, double> ? classesPerOutput.size()
+                                       : static_cast<size_t>(y.n_rows);
+    std::vector<size_t> outputOffsets;
+    if constexpr (std::is_same_v<Target, double>) {
+      outputOffsets.resize(nOutputs);
+      size_t totalClasses = 0;
+      for (size_t o = 0; o < nOutputs; ++o) {
+        outputOffsets[o] = totalClasses;
+        totalClasses += classesPerOutput[o];
+      }
+    }
+
     leafStats_.resize(numLeaves_ + 1);
     leafNodeWeights_.assign(numLeaves_ + 1, 0.0);
     leafNumSamples_.resize(numLeaves_ + 1);
     for (size_t b = 0; b <= numLeaves_; ++b) {
-      leafStats_[b].resize(y.n_rows);
-      for (size_t o = 0; o < y.n_rows; ++o)
+      leafStats_[b].resize(nOutputs);
+      for (size_t o = 0; o < nOutputs; ++o)
         leafStats_[b][o].assign(
             classesPerOutput.empty() ? 2 : classesPerOutput[o], 0.0);
       leafNumSamples_[b] = inSampleDiscretizations_[b].size();
       for (size_t sample : inSampleDiscretizations_[b]) {
         const double w = weights(sample);
         leafNodeWeights_[b] += w;
-        for (size_t o = 0; o < y.n_rows; ++o) {
-          if constexpr (std::is_same_v<Target, size_t>) {
-            leafStats_[b][o][y(o, sample)] += w;
-          } else {
-            const double value = y(o, sample);
-            leafStats_[b][o][0] += w * value;
-            leafStats_[b][o][1] += w * value * value;
+        if constexpr (std::is_same_v<Target, double>) {
+          const double *pCol = y.colptr(static_cast<arma::uword>(sample));
+          for (size_t o = 0; o < nOutputs; ++o) {
+            const size_t K = classesPerOutput[o];
+            const double *pOut = pCol + outputOffsets[o];
+            double *dst = leafStats_[b][o].data();
+            for (size_t c = 0; c < K; ++c)
+              dst[c] += w * pOut[c];
+          }
+        } else {
+          for (size_t o = 0; o < nOutputs; ++o) {
+            if constexpr (std::is_same_v<Target, size_t>) {
+              leafStats_[b][o][y(o, sample)] += w;
+            } else {
+              const double value = y(o, sample);
+              leafStats_[b][o][0] += w * value;
+              leafStats_[b][o][1] += w * value * value;
+            }
           }
         }
       }
@@ -112,6 +136,9 @@ std::shared_ptr<InnerDiscretizer<std::vector<double>>> makeFallback(
   auto disc = std::make_shared<NumericFallbackDiscretizer>(
       X, feature, y, weights, classesPerOutput);
   const size_t finiteBins = disc->numLeaves();
+  const size_t nOutputs =
+      std::is_same_v<Target, double> ? classesPerOutput.size()
+                                     : static_cast<size_t>(y.n_rows);
   if (criterion != LearningCriterion::AbsoluteError) {
     const auto &stats = disc->leafStats();
     const auto &weightsByBin = disc->leafNodeWeights();
@@ -149,7 +176,7 @@ std::shared_ptr<InnerDiscretizer<std::vector<double>>> makeFallback(
         std::vector<size_t> labels{0, 1, missingBranch};
         auto objective = makeBranchAssignment(
             criterion, labels, 2, compactStats, compactWeights, compactCounts,
-            classesPerOutput, y.n_rows);
+            classesPerOutput, nOutputs);
         if (!objective->partitionCountsMeetMinLeaf(minLeafSize))
           continue;
         const double impurity = objective->objective();
@@ -167,47 +194,51 @@ std::shared_ptr<InnerDiscretizer<std::vector<double>>> makeFallback(
     disc->keepThreshold(bestCut);
     return disc;
   }
-  size_t bestCut = 0;
-  double bestImpurity = std::numeric_limits<double>::infinity();
-  // Include finite-vs-missing alone; then test every legal finite threshold.
-  for (size_t cut = 0; cut <= finiteBins; ++cut) {
-    std::vector maeYs(3, std::vector<std::vector<float>>(y.n_rows));
-    std::vector<std::vector<float>> maeWeights(3);
-    std::vector<double> compactWeights(3, 0.0);
-    std::vector<size_t> compactCounts(3, 0);
-    for (size_t b = 0; b <= finiteBins; ++b) {
-      const size_t destination = b == finiteBins ? 2 : (b >= cut);
-      for (size_t sample : disc->inSampleDiscretizations()[b]) {
-        maeWeights[destination].push_back(weights(sample));
-        compactWeights[destination] += weights(sample);
-        ++compactCounts[destination];
-        for (size_t o = 0; o < y.n_rows; ++o)
-          maeYs[destination][o].push_back(y(o, sample));
+  if constexpr (std::is_same_v<Target, float>) {
+    size_t bestCut = 0;
+    double bestImpurity = std::numeric_limits<double>::infinity();
+    // Include finite-vs-missing alone; then test every legal finite threshold.
+    for (size_t cut = 0; cut <= finiteBins; ++cut) {
+      std::vector maeYs(3, std::vector<std::vector<float>>(nOutputs));
+      std::vector<std::vector<float>> maeWeights(3);
+      std::vector<double> compactWeights(3, 0.0);
+      std::vector<size_t> compactCounts(3, 0);
+      for (size_t b = 0; b <= finiteBins; ++b) {
+        const size_t destination = b == finiteBins ? 2 : (b >= cut);
+        for (size_t sample : disc->inSampleDiscretizations()[b]) {
+          maeWeights[destination].push_back(weights(sample));
+          compactWeights[destination] += weights(sample);
+          ++compactCounts[destination];
+          for (size_t o = 0; o < nOutputs; ++o)
+            maeYs[destination][o].push_back(y(o, sample));
+        }
+      }
+      std::vector<size_t> labels{0, 1, 0};
+      for (size_t missingBranch = 0; missingBranch < 2; ++missingBranch) {
+        labels.back() = missingBranch;
+        // Rebuild from bins: subtracting a dominant bin can erase the remaining
+        // partition mass even though its sorted target samples remain intact.
+        // ponytail: sorting three compact bins per trial costs O(n² log n);
+        // use range-median queries if missing-data MAE profiling warrants it.
+        auto objective = makeBranchAssignment(
+            criterion, labels, 2,
+            compactWeights, compactCounts, &maeYs, &maeWeights);
+        if (!objective->partitionCountsMeetMinLeaf(minLeafSize))
+          continue;
+        const double impurity = objective->objective();
+        if (std::isfinite(impurity) && impurity < bestImpurity) {
+          bestImpurity = impurity;
+          bestCut = cut;
+        }
       }
     }
-    std::vector<size_t> labels{0, 1, 0};
-    for (size_t missingBranch = 0; missingBranch < 2; ++missingBranch) {
-      labels.back() = missingBranch;
-      // Rebuild from bins: subtracting a dominant bin can erase the remaining
-      // partition mass even though its sorted target samples remain intact.
-      // ponytail: sorting three compact bins per trial costs O(n² log n);
-      // use range-median queries if missing-data MAE profiling warrants it.
-      auto objective = makeBranchAssignment(
-          criterion, labels, 2,
-          compactWeights, compactCounts, &maeYs, &maeWeights);
-      if (!objective->partitionCountsMeetMinLeaf(minLeafSize))
-        continue;
-      const double impurity = objective->objective();
-      if (std::isfinite(impurity) && impurity < bestImpurity) {
-        bestImpurity = impurity;
-        bestCut = cut;
-      }
-    }
+    // Re-score the compact router through ordinary search/retention, so penalties,
+    // epsilon, missing assignments, and pair proxies share the existing contract.
+    disc->keepThreshold(bestCut);
+    return disc;
   }
-  // Re-score the compact router through ordinary search/retention, so penalties,
-  // epsilon, missing assignments, and pair proxies share the existing contract.
-  disc->keepThreshold(bestCut);
-  return disc;
+  throw std::invalid_argument(
+      "makeNumericFallbackDiscretizer: AbsoluteError requires float regression targets");
 }
 
 } // namespace
@@ -218,6 +249,15 @@ makeNumericFallbackDiscretizer(
     const arma::Mat<size_t> &y, const arma::Row<float> &weights,
     size_t minLeafSize, const std::vector<size_t> &classesPerOutput) {
   return makeFallback(criterion, X, feature, y, weights, minLeafSize,
+                      classesPerOutput);
+}
+
+std::shared_ptr<InnerDiscretizer<std::vector<double>>>
+makeNumericFallbackDiscretizer(
+    LearningCriterion criterion, const arma::fmat &X, size_t feature,
+    const arma::mat &yProbs, const arma::Row<float> &weights,
+    size_t minLeafSize, const std::vector<size_t> &classesPerOutput) {
+  return makeFallback(criterion, X, feature, yProbs, weights, minLeafSize,
                       classesPerOutput);
 }
 

@@ -10,6 +10,7 @@ import numpy as np
 from sgtlearn._multioutput import as_native_float32, as_output_matrix
 
 __all__ = [
+    "apply_class_weight_to_probs",
     "effective_sample_weight_classification",
     "normalize_sample_weight",
 ]
@@ -123,3 +124,81 @@ def effective_sample_weight_classification(
     with np.errstate(over="ignore"):
         sw = sw * multiplier
     return as_native_float32(sw, "sample_weight * class_weight")
+
+
+def apply_class_weight_to_probs(
+    sample_weight: np.ndarray | None,
+    y_probs_list: Sequence[np.ndarray],
+    class_weight: Mapping[Any, float] | Sequence[Mapping[Any, float]],
+    classes_list: Sequence[np.ndarray],
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """Fold ``class_weight`` into soft-probability targets and sample weights.
+
+    For each output ``o`` and class ``c``, scaling class mass by ``cw[c]`` is
+    equivalent to multiplying sample ``i``'s weight by
+    ``s_{i,o} = sum_c cw[c] * p_{i,o,c}`` and renormalizing
+    ``p_{i,o,c} <- cw[c] * p_{i,o,c} / s_{i,o}`` (when ``s_{i,o} > 0``; rows
+    with ``s_{i,o} == 0`` receive zero effective weight and a uniform fallback
+    distribution).
+    """
+    n_outputs = len(y_probs_list)
+    if len(classes_list) != n_outputs:
+        raise ValueError(
+            "classes_ must provide one class array per output "
+            f"({n_outputs}); got {len(classes_list)}"
+        )
+
+    if isinstance(class_weight, Mapping):
+        cw_list: list[Mapping[Any, float]] = [class_weight] * n_outputs
+    elif isinstance(class_weight, Sequence):
+        cw_list = list(class_weight)
+        if len(cw_list) != n_outputs:
+            raise ValueError(
+                "class_weight as a sequence must have one mapping per "
+                f"output ({n_outputs}); got {len(cw_list)}"
+            )
+    else:
+        raise TypeError("class_weight must be a mapping or a sequence of mappings")
+
+    n = y_probs_list[0].shape[0]
+    sw = (
+        np.ones(n, dtype=np.float64)
+        if sample_weight is None
+        else _coerce_sample_weight_f64(sample_weight, n)
+    )
+
+    adjusted_probs: list[np.ndarray] = []
+    multiplier = np.ones(n, dtype=np.float64)
+    for o in range(n_outputs):
+        classes_o = np.asarray(classes_list[o])
+        label_to_idx = {c: i for i, c in enumerate(classes_o)}
+        per_class = np.ones(len(classes_o), dtype=np.float64)
+        for label, w in cw_list[o].items():
+            if label not in label_to_idx:
+                raise ValueError(
+                    f"class_weight key {label!r} is not in training classes "
+                    f"{list(classes_o)}"
+                )
+            w_f = float(w)
+            if not np.isfinite(w_f) or w_f < 0:
+                raise ValueError("class_weight values must be finite and non-negative")
+            per_class[label_to_idx[label]] = w_f
+
+        weighted_p = y_probs_list[o] * per_class[None, :]
+        row_scale = weighted_p.sum(axis=1)
+        multiplier *= row_scale
+
+        pos = row_scale > 0.0
+        if np.all(pos):
+            norm_p = np.ascontiguousarray(
+                weighted_p / row_scale[:, None], dtype=np.float64
+            )
+        else:
+            norm_p = np.full_like(weighted_p, 1.0 / len(classes_o), dtype=np.float64)
+            norm_p[pos] = weighted_p[pos] / row_scale[pos, None]
+        adjusted_probs.append(norm_p)
+
+    with np.errstate(over="ignore"):
+        eff_sw = sw * multiplier
+    _validate_sample_weight_array(eff_sw, n)
+    return adjusted_probs, as_native_float32(eff_sw, "sample_weight * class_weight")

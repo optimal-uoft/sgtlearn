@@ -14,9 +14,19 @@
 class EntropySplitter : public ClassificationSplitter {
 public:
   EntropySplitter(arma::frowvec &X, arma::frowvec &sampleWeights,
-                  arma::Mat<size_t> &y,
+                  const arma::Mat<size_t> &y,
                   const std::vector<size_t> &nClassesPerOutput)
       : ClassificationSplitter(X, sampleWeights, y, nClassesPerOutput) {}
+
+  EntropySplitter(arma::frowvec &X, arma::frowvec &sampleWeights,
+                  const arma::mat &yProbs,
+                  const std::vector<size_t> &nClassesPerOutput)
+      : ClassificationSplitter(X, sampleWeights, yProbs, nClassesPerOutput) {}
+
+  bool findBestSplit(UnivariateSplitCandidate &split,
+                     size_t minLeafSize) override {
+    return findBestSplitImpl<false>(split, minLeafSize);
+  }
 
   double score(const std::vector<std::vector<double>> &stats, size_t l,
                size_t r) override {

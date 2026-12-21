@@ -9,8 +9,17 @@ import numpy as np
 from joblib import Parallel, delayed
 from sklearn.base import ClassifierMixin
 
+from sgtlearn._features import ProcessedFeatures
 from sgtlearn._multioutput import unwrap_classifier_public_attrs
-from sgtlearn.base import SGTClassifier, _validate_classification_X_y
+from sgtlearn.base import (
+    SGTClassifier,
+    _column_names_from_X,
+    _restore_on_error,
+    _validate_classification_X_y,
+    _validate_classification_X_y_probs,
+    _validate_inner_discretizer,
+    _validate_int,
+)
 from sgtlearn.ensemble._random_sgforest import RandomSGForest
 
 
@@ -233,6 +242,70 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         )
         self._label_encoders_ = list(encoders)
         return X32, y_enc, sw
+
+    def fit(
+        self,
+        X: np.ndarray,
+        y: np.ndarray | None = None,
+        sample_weight: np.ndarray | None = None,
+        *,
+        y_probs: np.ndarray | Sequence[np.ndarray] | None = None,
+        feature_dict: Mapping[int | str, Sequence[int | str]] | None = None,
+        processed_features: ProcessedFeatures | None = None,
+    ) -> RandomSGForestClassifier:
+        """Fit the forest on ``X`` and either hard labels ``y`` or soft ``y_probs``.
+
+        Exactly one of ``y`` or ``y_probs`` must be provided.
+        """
+        if (y is None) == (y_probs is None):
+            if y is None:
+                raise ValueError("Either y or y_probs must be provided.")
+            raise ValueError("Specify exactly one of y or y_probs, not both.")
+        if y_probs is None:
+            assert y is not None
+            super().fit(
+                X,
+                y,
+                sample_weight=sample_weight,
+                feature_dict=feature_dict,
+                processed_features=processed_features,
+            )
+            return self
+
+        _validate_int("n_estimators", self.n_estimators, 1)
+        _validate_inner_discretizer(self.inner_discretizer)
+        if not self.bootstrap and self.max_samples is not None:
+            raise ValueError("max_samples can only be set when bootstrap=True.")
+
+        with _restore_on_error(self):
+            column_names = _column_names_from_X(X)
+            X32, probs_list, encoders, classes_list, n_classes_list, sw = (
+                _validate_classification_X_y_probs(
+                    X,
+                    y_probs,
+                    sample_weight,
+                    class_weight=self.class_weight,
+                    estimator_name="RandomSGForestClassifier",
+                )
+            )
+            n_outputs = len(probs_list)
+            _, self.classes_, self.n_classes_ = unwrap_classifier_public_attrs(
+                encoders, classes_list, n_classes_list, n_outputs
+            )
+            self._label_encoders_ = list(encoders)
+            y_target: Any = probs_list[0] if n_outputs == 1 else probs_list
+            self._fit_validated(
+                X32=X32,
+                y_target=y_target,
+                sw=sw,
+                n_outputs=n_outputs,
+                column_names=column_names,
+                feature_dict=feature_dict,
+                processed_features=processed_features,
+                is_probs=True,
+            )
+
+        return self
 
     def _make_tree(self, tree_seed: int, tree_kw: dict[str, Any]) -> SGTClassifier:
         tree = SGTClassifier(**tree_kw, random_state=tree_seed)

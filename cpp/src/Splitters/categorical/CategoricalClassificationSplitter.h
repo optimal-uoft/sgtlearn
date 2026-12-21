@@ -28,8 +28,8 @@ public:
       const arma::Mat<size_t> &y,
       const std::vector<size_t> &nClassesPerOutput,
       const std::vector<size_t> &featureIndices, LearningCriterion criterion)
-      : CategoricalSplitter(X, sampleWeights, featureIndices), y_(y),
-        classesPerOutput_(nClassesPerOutput),
+      : CategoricalSplitter(X, sampleWeights, featureIndices), y_(&y),
+        yProbs_(nullptr), classesPerOutput_(nClassesPerOutput),
         nOutputs_(static_cast<size_t>(y.n_rows)), criterion_(criterion) {
     if (criterion_ != LearningCriterion::Gini &&
         criterion_ != LearningCriterion::Entropy)
@@ -40,6 +40,29 @@ public:
           "nClassesPerOutput length must equal y.n_rows");
   }
 
+  CategoricalClassificationSplitter(
+      const arma::fmat &X, const arma::Row<float> &sampleWeights,
+      const arma::mat &yProbs,
+      const std::vector<size_t> &nClassesPerOutput,
+      const std::vector<size_t> &featureIndices, LearningCriterion criterion)
+      : CategoricalSplitter(X, sampleWeights, featureIndices), y_(nullptr),
+        yProbs_(&yProbs), classesPerOutput_(nClassesPerOutput),
+        nOutputs_(nClassesPerOutput.size()), criterion_(criterion) {
+    if (criterion_ != LearningCriterion::Gini &&
+        criterion_ != LearningCriterion::Entropy)
+      throw std::invalid_argument(
+          "CategoricalClassificationSplitter requires Gini or Entropy");
+    outputOffsets_.resize(nOutputs_);
+    size_t totalClasses = 0;
+    for (size_t o = 0; o < nOutputs_; ++o) {
+      outputOffsets_[o] = totalClasses;
+      totalClasses += classesPerOutput_[o];
+    }
+    if (nOutputs_ == 0 || yProbs.n_rows != totalClasses)
+      throw std::invalid_argument(
+          "yProbs.n_rows must equal sum(nClassesPerOutput)");
+  }
+
   std::vector<size_t> predict(const std::vector<size_t> &samples) override;
 
   double score(const std::vector<size_t> &samples) override;
@@ -48,8 +71,10 @@ public:
       const std::vector<size_t> &samples) override;
 
 private:
-  const arma::Mat<size_t> &y_;
+  const arma::Mat<size_t> *y_;
+  const arma::mat *yProbs_;
   std::vector<size_t> classesPerOutput_;
+  std::vector<size_t> outputOffsets_;
   size_t nOutputs_;
   LearningCriterion criterion_;
 
