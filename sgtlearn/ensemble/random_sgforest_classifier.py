@@ -103,9 +103,11 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         child beyond two.
     bootstrap : bool, default=True
         If ``True``, each tree is fit on a bootstrap resample (with
-        replacement) of the training set. If ``False``, every tree is fit on
-        the full training set — diversity then comes only from
-        ``random_state`` and ``max_features``.
+        replacement) of the training set, sampled proportionally to effective
+        sample weights when ``sample_weight`` or ``class_weight`` is given
+        (matching :class:`sklearn.ensemble.RandomForestClassifier`). If
+        ``False``, every tree is fit on the full training set — diversity then
+        comes only from ``random_state`` and ``max_features``.
     max_samples : int or float, optional
         Size of each bootstrap sample. ``int`` gives an absolute count;
         ``float`` in ``(0, 1]`` gives a fraction of ``n_samples``. ``None``
@@ -259,7 +261,10 @@ class RandomSGForestClassifier(ClassifierMixin, RandomSGForest):
         """
         if (y is None) == (y_probs is None):
             if y is None:
-                raise ValueError("Either y or y_probs must be provided.")
+                raise ValueError(
+                    f"{type(self).__name__} requires y to be passed, but the "
+                    "target y is None (pass either y or y_probs)."
+                )
             raise ValueError("Specify exactly one of y or y_probs, not both.")
         if y_probs is None:
             assert y is not None

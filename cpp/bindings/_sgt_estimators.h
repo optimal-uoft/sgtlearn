@@ -488,13 +488,13 @@ public:
     const py::ssize_t nSamples = static_cast<py::ssize_t>(Xb.view().n_cols);
     const auto &classes = impl_->classesPerOutput();
     const size_t nOutputs = classes.size();
-    std::vector<py::array_t<float>> arrays;
-    std::vector<float *> outPtrs;
+    std::vector<py::array_t<double>> arrays;
+    std::vector<double *> outPtrs;
     arrays.reserve(nOutputs);
     outPtrs.reserve(nOutputs);
     for (size_t o = 0; o < nOutputs; ++o) {
       arrays.emplace_back(
-          py::array_t<float>({nSamples, static_cast<py::ssize_t>(classes[o])}));
+          py::array_t<double>({nSamples, static_cast<py::ssize_t>(classes[o])}));
       outPtrs.push_back(arrays.back().mutable_data());
     }
     {
@@ -520,6 +520,7 @@ public:
 
   size_t numLeaves() const { return impl_->numLeaves(); }
   size_t numNodes() const { return impl_->numNodes(); }
+  size_t depth() const { return impl_->depth(); }
   bool isFitted() const { return impl_->isFitted(); }
   size_t nOutputs() const { return impl_->nOutputs(); }
   bool hasPairNodes() const { return impl_->hasPairNodes(); }
@@ -670,6 +671,7 @@ public:
 
   size_t numLeaves() const { return impl_->numLeaves(); }
   size_t numNodes() const { return impl_->numNodes(); }
+  size_t depth() const { return impl_->depth(); }
   bool isFitted() const { return impl_->isFitted(); }
   size_t nOutputs() const { return impl_->nOutputs(); }
   bool hasPairNodes() const { return impl_->hasPairNodes(); }

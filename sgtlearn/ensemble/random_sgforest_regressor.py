@@ -71,8 +71,10 @@ class RandomSGForestRegressor(RegressorMixin, RandomSGForest):
         child beyond two.
     bootstrap : bool, default=True
         If ``True``, each tree is fit on a bootstrap resample (with
-        replacement) of the training set. If ``False``, every tree is fit on
-        the full training set — diversity then comes only from
+        replacement) of the training set, sampled proportionally to
+        ``sample_weight`` when given (matching
+        :class:`sklearn.ensemble.RandomForestRegressor`). If ``False``, every
+        tree is fit on the full training set — diversity then comes only from
         ``random_state`` and ``max_features``.
     max_samples : int or float, optional
         Size of each bootstrap sample. ``int`` gives an absolute count;

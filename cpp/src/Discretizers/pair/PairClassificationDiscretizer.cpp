@@ -72,48 +72,90 @@ PairSplit PairClassificationDiscretizer::bestSplitImpl(
 
     const auto missingStats = makeStats(missing);
     const double missingWeight = sumWeight(missing);
-    const auto consider = [&](size_t rawFeature, double threshold,
-                              std::vector<size_t> leftSamples,
-                              std::vector<size_t> rightSamples,
-                              const std::vector<std::vector<double>> &leftStats,
-                              const std::vector<std::vector<double>> &rightStats,
-                              double leftWeight, double rightWeight) {
-      if (leftSamples.size() < minLeafSize ||
-          rightSamples.size() < minLeafSize)
-        return;
-      const double childScore =
-          node.weight > 0.0
-              ? (leftWeight * impurity(leftStats) +
-                 rightWeight * impurity(rightStats) +
-                 missingWeight * impurity(missingStats)) /
-                    node.weight
-              : 0.0;
-      if (childScore >=
-          bestChildScore - std::numeric_limits<double>::epsilon())
-        return;
-      best.found = true;
-      bestChildScore = childScore;
-      best.featurePosition = axis;
-      best.rawFeature = rawFeature;
-      best.featureType = axes_[axis].type;
-      best.threshold = threshold;
-      best.left = std::move(leftSamples);
-      best.right = std::move(rightSamples);
-      best.missing = missing;
-      best.gain = totalWeight > 0.0
-                      ? (node.weight / totalWeight) *
-                            (node.impurity - childScore)
-                      : 0.0;
+    const double missingWeightedImp = missingWeight * impurity(missingStats);
+
+    const size_t totalClasses =
+        outputOffsets.empty() ? 0 : (outputOffsets.back() + classes.back());
+    const auto scoreFlat = [&](const double *flat) -> double {
+      double total = 0.0;
+      const bool isGini = (criterion_ == LearningCriterion::Gini);
+      for (size_t o = 0; o < classes.size(); ++o) {
+        const size_t K = classes[o];
+        const double *ptr = flat + outputOffsets[o];
+        if (isGini) {
+          double wSum = 0.0;
+          double sumSq = 0.0;
+          size_t nonzero = 0;
+          for (size_t c = 0; c < K; ++c) {
+            const double v = ptr[c];
+            if (v > 0.0) {
+              wSum += v;
+              sumSq += v * v;
+              ++nonzero;
+            }
+          }
+          if (wSum > 0.0 && nonzero > 1) {
+            const double g = 1.0 - sumSq / (wSum * wSum);
+            total += g > 0.0 ? g : 0.0;
+          }
+        } else {
+          double wSum = 0.0;
+          size_t nonzero = 0;
+          for (size_t c = 0; c < K; ++c) {
+            if (ptr[c] > 0.0) {
+              wSum += ptr[c];
+              ++nonzero;
+            }
+          }
+          if (wSum > 0.0 && nonzero > 1) {
+            const double invW = 1.0 / wSum;
+            for (size_t c = 0; c < K; ++c) {
+              const double v = ptr[c];
+              if (v > 0.0) {
+                const double p = v * invW;
+                total -= p * std::log2(p);
+              }
+            }
+          }
+        }
+      }
+      return total;
     };
 
     if (axes_[axis].type == FeatureType::Categorical) {
       for (size_t rawFeature : axes_[axis].indices) {
         std::vector<size_t> left;
         std::vector<size_t> right;
+        left.reserve(valid.size());
+        right.reserve(valid.size());
         for (size_t sample : valid)
           (X(rawFeature, sample) >= 0.5F ? right : left).push_back(sample);
-        consider(rawFeature, 0.5, left, right, makeStats(left),
-                 makeStats(right), sumWeight(left), sumWeight(right));
+        if (left.size() < minLeafSize || right.size() < minLeafSize)
+          continue;
+        const double lw = sumWeight(left);
+        const double rw = sumWeight(right);
+        const double childScore =
+            node.weight > 0.0
+                ? (lw * impurity(makeStats(left)) +
+                   rw * impurity(makeStats(right)) + missingWeightedImp) /
+                      node.weight
+                : 0.0;
+        if (childScore >=
+            bestChildScore - std::numeric_limits<double>::epsilon())
+          continue;
+        best.found = true;
+        bestChildScore = childScore;
+        best.featurePosition = axis;
+        best.rawFeature = rawFeature;
+        best.featureType = FeatureType::Categorical;
+        best.threshold = 0.5;
+        best.left = std::move(left);
+        best.right = std::move(right);
+        best.missing = missing;
+        best.gain = totalWeight > 0.0
+                        ? (node.weight / totalWeight) *
+                              (node.impurity - childScore)
+                        : 0.0;
       }
       continue;
     }
@@ -125,12 +167,25 @@ PairSplit PairClassificationDiscretizer::bestSplitImpl(
                        return X(rawFeature, a) < X(rawFeature, b);
                      });
 
-    std::vector<std::vector<double>> left(classes.size());
-    std::vector<std::vector<double>> right = makeStats(order);
-    for (size_t o = 0; o < classes.size(); ++o)
-      left[o].assign(classes[o], 0.0);
+    std::vector<double> leftFlat(totalClasses, 0.0);
+    std::vector<double> rightFlat(totalClasses, 0.0);
+    double validWeight = 0.0;
+    for (size_t sample : order) {
+      const double w = static_cast<double>(weights(sample));
+      validWeight += w;
+      if constexpr (kIsSoft) {
+        const double *pCol = y.colptr(static_cast<arma::uword>(sample));
+        for (size_t k = 0; k < totalClasses; ++k)
+          rightFlat[k] += w * pCol[k];
+      } else {
+        for (size_t o = 0; o < classes.size(); ++o)
+          rightFlat[outputOffsets[o] + y(o, sample)] += w;
+      }
+    }
+
     double leftWeight = 0.0;
-    const double validWeight = node.weight - missingWeight;
+    size_t bestCut = 0;
+    double bestCutThreshold = 0.0;
 
     for (size_t i = 1; i < order.size(); ++i) {
       const size_t moved = order[i - 1];
@@ -138,23 +193,20 @@ PairSplit PairClassificationDiscretizer::bestSplitImpl(
       leftWeight += w;
       if constexpr (kIsSoft) {
         const double *pCol = y.colptr(static_cast<arma::uword>(moved));
-        for (size_t o = 0; o < classes.size(); ++o) {
-          const size_t K = classes[o];
-          const double *pOut = pCol + outputOffsets[o];
-          double *lDst = left[o].data();
-          double *rDst = right[o].data();
-          for (size_t c = 0; c < K; ++c) {
-            const double wp = w * pOut[c];
-            lDst[c] += wp;
-            rDst[c] -= wp;
-            if (rDst[c] < 0.0)
-              rDst[c] = 0.0;
-          }
+        for (size_t k = 0; k < totalClasses; ++k) {
+          const double wp = w * pCol[k];
+          leftFlat[k] += wp;
+          rightFlat[k] -= wp;
+          if (rightFlat[k] < 0.0)
+            rightFlat[k] = 0.0;
         }
       } else {
         for (size_t o = 0; o < classes.size(); ++o) {
-          left[o][y(o, moved)] += w;
-          right[o][y(o, moved)] -= w;
+          const size_t idx = outputOffsets[o] + y(o, moved);
+          leftFlat[idx] += w;
+          rightFlat[idx] -= w;
+          if (rightFlat[idx] < 0.0)
+            rightFlat[idx] = 0.0;
         }
       }
       if (i < minLeafSize)
@@ -166,13 +218,36 @@ PairSplit PairClassificationDiscretizer::bestSplitImpl(
       const float current = X(rawFeature, order[i]);
       if (!missing_values::is_distinct_split_value(previous, current))
         continue;
-      const double threshold =
-          missing_values::midpoint_threshold(previous, current);
-      consider(
-          rawFeature, threshold,
-          std::vector<size_t>(order.begin(), order.begin() + i),
-          std::vector<size_t>(order.begin() + i, order.end()), left, right,
-          leftWeight, validWeight - leftWeight);
+
+      const double rightWeight = validWeight - leftWeight;
+      const double childScore =
+          node.weight > 0.0
+              ? (leftWeight * scoreFlat(leftFlat.data()) +
+                 rightWeight * scoreFlat(rightFlat.data()) +
+                 missingWeightedImp) /
+                    node.weight
+              : 0.0;
+      if (childScore >=
+          bestChildScore - std::numeric_limits<double>::epsilon())
+        continue;
+      bestChildScore = childScore;
+      bestCut = i;
+      bestCutThreshold = missing_values::midpoint_threshold(previous, current);
+    }
+
+    if (bestCut > 0) {
+      best.found = true;
+      best.featurePosition = axis;
+      best.rawFeature = rawFeature;
+      best.featureType = FeatureType::Continuous;
+      best.threshold = bestCutThreshold;
+      best.left.assign(order.begin(), order.begin() + bestCut);
+      best.right.assign(order.begin() + bestCut, order.end());
+      best.missing = std::move(missing);
+      best.gain = totalWeight > 0.0
+                      ? (node.weight / totalWeight) *
+                            (node.impurity - bestChildScore)
+                      : 0.0;
     }
   }
   return best;

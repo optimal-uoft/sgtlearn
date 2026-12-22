@@ -77,24 +77,15 @@ public:
             "sum(classesPerOutput)");
     }
     const bool hasWeights = weights.n_elem > 0;
+    if (hasWeights && weights.n_elem != X.n_cols)
+      throw std::invalid_argument(
+          "ThresholdUnivariateDiscretizer: weights length must match X.n_cols");
     const size_t nanBin = numLeaves_;
 
     inSampleDiscretizations_.assign(numLeaves_ + 1, {});
-    for (size_t sample = 0; sample < nSamples; ++sample) {
-      const float val = X(static_cast<arma::uword>(featureIdx),
-                          static_cast<arma::uword>(sample));
-      size_t bin = nanBin;
-      if (missing_values::is_finite(val)) {
-        const auto it = std::lower_bound(
-            thresholds_.begin(), thresholds_.end(), static_cast<double>(val));
-        bin = static_cast<size_t>(std::distance(thresholds_.begin(), it));
-      }
-      inSampleDiscretizations_[bin].push_back(sample);
-    }
-
     leafStats_.resize(numLeaves_ + 1);
     leafNodeWeights_.assign(numLeaves_ + 1, 0.0);
-    leafNumSamples_.resize(numLeaves_ + 1);
+    leafNumSamples_.assign(numLeaves_ + 1, 0);
     for (size_t b = 0; b <= numLeaves_; ++b) {
       leafStats_[b].resize(nOutputs);
       for (size_t o = 0; o < nOutputs; ++o) {
@@ -104,35 +95,52 @@ public:
                 : 2;
         leafStats_[b][o].assign(statLen, 0.0);
       }
-      leafNumSamples_[b] = inSampleDiscretizations_[b].size();
-      for (size_t sample : inSampleDiscretizations_[b]) {
-        const double w =
-            hasWeights
-                ? static_cast<double>(weights(static_cast<arma::uword>(sample)))
-                : 1.0;
-        leafNodeWeights_[b] += w;
-        if constexpr (std::is_same_v<Target, double>) {
-          const double *pCol = y.colptr(static_cast<arma::uword>(sample));
-          for (size_t o = 0; o < nOutputs; ++o) {
-            const size_t K = classesPerOutput[o];
-            const double *pOut = pCol + outputOffsets[o];
-            double *dst = leafStats_[b][o].data();
-            for (size_t c = 0; c < K; ++c)
-              dst[c] += w * pOut[c];
-          }
+    }
+
+    const size_t nFiniteThresh = thresholds_.size() - 1;
+    const double *thPtr = thresholds_.data();
+    const float *wPtr = hasWeights ? weights.memptr() : nullptr;
+
+    // Single pass: bin each sample and accumulate stats sequentially along y/w.
+    for (size_t sample = 0; sample < nSamples; ++sample) {
+      const arma::uword sCol = static_cast<arma::uword>(sample);
+      const float val = X(static_cast<arma::uword>(featureIdx), sCol);
+      size_t bin = nanBin;
+      if (missing_values::is_finite(val)) {
+        const double dv = static_cast<double>(val);
+        if (nFiniteThresh <= 8) {
+          bin = 0;
+          for (size_t t = 0; t < nFiniteThresh; ++t)
+            bin += (dv > thPtr[t]);
         } else {
-          for (size_t o = 0; o < nOutputs; ++o) {
-            if constexpr (std::is_same_v<Target, size_t>) {
-              leafStats_[b][o][y(static_cast<arma::uword>(o),
-                                 static_cast<arma::uword>(sample))] += w;
-            } else {
-              const double value = static_cast<double>(
-                  y(static_cast<arma::uword>(o),
-                    static_cast<arma::uword>(sample)));
-              leafStats_[b][o][0] += w * value;
-              leafStats_[b][o][1] += w * value * value;
-            }
-          }
+          const auto it = std::lower_bound(
+              thresholds_.begin(), thresholds_.end(), dv);
+          bin = static_cast<size_t>(std::distance(thresholds_.begin(), it));
+        }
+      }
+      inSampleDiscretizations_[bin].push_back(sample);
+      ++leafNumSamples_[bin];
+      const double w = hasWeights ? static_cast<double>(wPtr[sample]) : 1.0;
+      leafNodeWeights_[bin] += w;
+      if constexpr (std::is_same_v<Target, double>) {
+        const double *pCol = y.colptr(sCol);
+        for (size_t o = 0; o < nOutputs; ++o) {
+          const size_t K = classesPerOutput[o];
+          const double *pOut = pCol + outputOffsets[o];
+          double *dst = leafStats_[bin][o].data();
+          for (size_t c = 0; c < K; ++c)
+            dst[c] += w * pOut[c];
+        }
+      } else if constexpr (std::is_same_v<Target, size_t>) {
+        const size_t *yCol = y.colptr(sCol);
+        for (size_t o = 0; o < nOutputs; ++o)
+          leafStats_[bin][o][yCol[o]] += w;
+      } else {
+        const float *yCol = y.colptr(sCol);
+        for (size_t o = 0; o < nOutputs; ++o) {
+          const double value = static_cast<double>(yCol[o]);
+          leafStats_[bin][o][0] += w * value;
+          leafStats_[bin][o][1] += w * value * value;
         }
       }
     }

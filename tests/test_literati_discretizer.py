@@ -74,8 +74,11 @@ def regression_data():
 
 
 def test_default_inner_discretizer_is_multivariate():
-    assert LiteratiClassifier().inner_discretizer == "multivariate"
-    assert LiteratiRegressor().inner_discretizer == "multivariate"
+    for cls in (LiteratiClassifier, LiteratiRegressor):
+        est = cls()
+        assert est.inner_discretizer == "multivariate"
+        assert est.lambda_ == 1e-6
+        assert est.alpha_ == 1e-6
 
 
 @pytest.mark.parametrize("bad_value", ["adaptive", "invalid", "", None, 0, True])

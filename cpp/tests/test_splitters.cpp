@@ -303,3 +303,38 @@ TEST_CASE("GiniSplitter and EntropySplitter exact impurities on soft probabiliti
   REQUIRE_THAT(eRoot.rightScore, WithinAbs(expectedRightH, 1e-12));
   REQUIRE_THAT(eRoot.informationGain, WithinAbs(expectedHGain, 1e-12));
 }
+
+TEST_CASE("ClassificationSplitter handles empty input, pure n=49, and extreme weight range") {
+  // Empty input must not underflow nCols - 1 in makeRoot().
+  arma::frowvec emptyX;
+  arma::frowvec emptyW;
+  arma::Mat<size_t> emptyY(1, 0);
+  GiniSplitter emptySplitter(emptyX, emptyW, emptyY, {2});
+  REQUIRE_THROWS_AS(emptySplitter.makeRoot(), std::invalid_argument);
+
+  // Pure block of size 49 (where 49 * (1.0 / 49.0) != 1.0 in IEEE-754) must
+  // score exact 0.0 for both Gini and Entropy.
+  arma::frowvec x49(49, arma::fill::zeros);
+  arma::frowvec w49 = unitWeights(49);
+  arma::Mat<size_t> y49(1, 49, arma::fill::zeros);
+  GiniSplitter g49(x49, w49, y49, {2});
+  EntropySplitter e49(x49, w49, y49, {2});
+  REQUIRE(g49.makeRoot().score == 0.0);
+  REQUIRE(e49.makeRoot().score == 0.0);
+
+  // Extreme weight dynamic range (1e15 vs 1.0) must not lose the right-side
+  // split or corrupt right-child histograms via subtraction drift.
+  arma::frowvec xExt{{0.F, 1.F, 2.F, 3.F}};
+  arma::frowvec wExt{{1e15F, 1.F, 1.F, 1.F}};
+  arma::mat pExt(2, 4);
+  pExt(0, 0) = 1.0; pExt(1, 0) = 0.0;
+  pExt(0, 1) = 1.0; pExt(1, 1) = 0.0;
+  pExt(0, 2) = 0.0; pExt(1, 2) = 1.0;
+  pExt(0, 3) = 0.0; pExt(1, 3) = 1.0;
+  GiniSplitter gExt(xExt, wExt, pExt, {2});
+  auto extRoot = gExt.makeRoot();
+  REQUIRE(gExt.findBestSplit(extRoot, 1));
+  REQUIRE_THAT(extRoot.threshold, WithinAbs(1.5, 1e-6));
+  REQUIRE(extRoot.leftScore == 0.0);
+  REQUIRE(extRoot.rightScore == 0.0);
+}

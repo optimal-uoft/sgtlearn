@@ -170,7 +170,7 @@ public:
    * ``outPtrs[o][s * K_o + c]``).
    */
   void predictProbaInto(const arma::fmat &X,
-                        const std::vector<float *> &outPtrs) const;
+                        const std::vector<double *> &outPtrs) const;
 
   /**
    * Recompute cached per-node argMax and normalized probability tables from
@@ -204,7 +204,7 @@ private:
   /** Flat per-node argMax class cache: ``leafArgMax_[nodeIdx * nOutputs_ + o]``. */
   std::vector<size_t> leafArgMax_;
   /** Flat per-output normalized probability cache: ``leafProba_[o][nodeIdx * K_o + c]``. */
-  std::vector<std::vector<float>> leafProba_;
+  std::vector<std::vector<double>> leafProba_;
 
   /** Resolve ``classesPerOutput_`` from config and ``y``. */
   void resolveOutputLayout(size_t nOutputs);

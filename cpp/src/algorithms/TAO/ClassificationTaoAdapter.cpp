@@ -62,8 +62,13 @@ void ClassificationTaoAdapter::recomputeLeafStats(
       counts[o].assign(classesPerOutput_[o], 0.0);
     for (arma::uword col : nodeSamples[ni]) {
       const double w = static_cast<double>(w_(col));
-      for (size_t o = 0; o < nOutputs_; ++o)
-        counts[o][y_(static_cast<arma::uword>(o), col)] += w;
+      for (size_t o = 0; o < nOutputs_; ++o) {
+        const size_t lab = y_(static_cast<arma::uword>(o), col);
+        if (lab >= classesPerOutput_[o])
+          throw std::invalid_argument(
+              "ClassificationTaoAdapter: class label out of range");
+        counts[o][lab] += w;
+      }
     }
     classificationTree_.classCounts[ni] = std::move(counts);
   }
@@ -84,9 +89,13 @@ void ClassificationTaoAdapter::refreshNodeBinMetadata(
   for (arma::uword col : samples) {
     const size_t bin = bins(col);
     const double weight = static_cast<double>(w_(col));
-    for (size_t o = 0; o < nOutputs_; ++o)
-      node.splitClassCounts[bin][o][y_(static_cast<arma::uword>(o), col)] +=
-          weight;
+    for (size_t o = 0; o < nOutputs_; ++o) {
+      const size_t lab = y_(static_cast<arma::uword>(o), col);
+      if (lab >= classesPerOutput_[o])
+        throw std::invalid_argument(
+            "ClassificationTaoAdapter: class label out of range");
+      node.splitClassCounts[bin][o][lab] += weight;
+    }
   }
   node.splitLeafStats.clear();
 }

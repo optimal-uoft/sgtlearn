@@ -211,11 +211,7 @@ void RegressionShapeGeneralizedTree::fit(
 
   if (criterion_ == LearningCriterion::SquaredError) {
     const std::vector<std::vector<double>> st = aggregateYSquaredStats(root, y);
-    double rootWeight = 0.0;
-    for (arma::uword i = 0; i < root.sampleIndices.n_elem; ++i) {
-      const size_t si = static_cast<size_t>(root.sampleIndices(i));
-      rootWeight += static_cast<double>(fitSampleWeights_(si));
-    }
+    const double rootWeight = rootTotalWeight_;
     std::vector<float> statsF(2 * nOutputs_, 0.0f);
     std::vector<double> preds(nOutputs_, 0.0);
     for (size_t o = 0; o < nOutputs_; ++o) {
@@ -270,14 +266,22 @@ void RegressionShapeGeneralizedTree::fit(
         }
 
         const arma::uvec &subIdx = node.sampleIndices;
-        const arma::fmat Xsub = X.cols(subIdx);
-        const arma::Mat<float> ysub = y.cols(subIdx);
+        const bool isRoot = (node.nodeIndex == 0 && subIdx.n_elem == X.n_cols);
+        arma::fmat XsubStorage;
+        arma::Mat<float> ysubStorage;
+        arma::Row<float> wsubStorage;
+        if (!isRoot) {
+          XsubStorage = X.cols(subIdx);
+          ysubStorage = y.cols(subIdx);
+          wsubStorage = subSampleWeights(fitSampleWeights_, subIdx);
+        }
+        const arma::fmat &Xsub = isRoot ? X : XsubStorage;
+        const arma::Mat<float> &ysub = isRoot ? y : ysubStorage;
+        const arma::Row<float> &wsub = isRoot ? fitSampleWeights_ : wsubStorage;
         const std::vector<size_t> featureSubset = sampleFeatureSubset();
 
         const size_t xSubCols = static_cast<size_t>(Xsub.n_cols);
         std::vector<ShapeBestBranchingState> candidates(maxPartitions + 1);
-        const arma::Row<float> wsub =
-            subSampleWeights(fitSampleWeights_, subIdx);
         std::vector<UnivariateProxy> univariateProxies;
         std::vector<RetainedPairCandidate> retainedPairCandidates;
 
@@ -350,8 +354,10 @@ void RegressionShapeGeneralizedTree::fit(
               xSubCols, feature.indices, disc, 0.0, applyTaskFields);
           auto featureBest = featureSearch.rawBest;
           std::shared_ptr<InnerDiscretizer<std::vector<double>>> proxyDisc = disc;
-          const bool numericMissing = feature.type == FeatureType::Continuous &&
-              !Xsub.row(feature.indices(0)).is_finite();
+          const bool numericMissing =
+              feature.type == FeatureType::Continuous &&
+              !disc->leafNumSamples().empty() &&
+              disc->leafNumSamples().back() > 0;
           if (!usedAdaptiveFallback &&
               (!featureBest.rootFeasible ||
                (feature.type == FeatureType::Continuous &&

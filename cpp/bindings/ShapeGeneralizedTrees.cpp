@@ -100,6 +100,8 @@ PYBIND11_MODULE(ShapeGeneralizedTrees, m) {
       .def_property_readonly(
           "num_nodes", &ClassificationShapeGeneralizedTreePy::numNodes)
       .def_property_readonly(
+          "depth", &ClassificationShapeGeneralizedTreePy::depth)
+      .def_property_readonly(
           "n_outputs", &ClassificationShapeGeneralizedTreePy::nOutputs)
       .def_property_readonly(
           "classes_per_output",
@@ -175,6 +177,8 @@ and round-robin seeds and skip coordinate descent unless ``SGTLEARN_MAE_CD=1``.)
                              &RegressionShapeGeneralizedTreePy::numLeaves)
       .def_property_readonly("num_nodes",
                              &RegressionShapeGeneralizedTreePy::numNodes)
+      .def_property_readonly("depth",
+                             &RegressionShapeGeneralizedTreePy::depth)
       .def_property_readonly("n_outputs",
                              &RegressionShapeGeneralizedTreePy::nOutputs)
       .def_property_readonly("is_fitted",

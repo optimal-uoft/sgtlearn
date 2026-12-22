@@ -227,3 +227,40 @@ def test_sgt_get_depth_and_get_n_leaves():
     reg_nodes = reg.tree_export()["nodes"]
     assert reg.get_depth() == max(n["depth"] for n in reg_nodes)
     assert reg.get_n_leaves() == sum(1 for n in reg_nodes if n["is_leaf"])
+
+
+def test_pure_leaf_exact_unity_probability_n49():
+    # IEEE-754 double has 49 * (1.0 / 49.0) != 1.0; pure leaves of size 49
+    # must still yield exact 1.0 probability, exact 0.0 log-proba, and exact
+    # 0.0 impurity without rounding drift.
+    X = np.vstack([np.zeros((49, 2)), np.ones((49, 2))])
+    y = np.concatenate([np.zeros(49, dtype=int), np.ones(49, dtype=int)])
+
+    for criterion in ("gini", "entropy"):
+        clf = SGTClassifier(
+            criterion=criterion,
+            max_depth=2,
+            min_samples_leaf=1,
+            inner_min_samples_leaf=1,
+            random_state=0,
+        ).fit(X, y)
+        proba = clf.predict_proba(X)
+        assert proba[0, 0] == 1.0
+        assert proba[-1, 1] == 1.0
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            lp = clf.predict_log_proba(X)
+            assert lp[0, 0] == 0.0
+            assert lp[-1, 1] == 0.0
+        leaves = [n for n in clf.tree_export()["nodes"] if n["is_leaf"]]
+        assert all(leaf["impurity"] == 0.0 for leaf in leaves)
+
+    lit = LiteratiClassifier(max_depth=1, n_jobs=1).fit(X, y)
+    lit_proba = lit.predict_proba(X)
+    assert lit_proba[0, 0] == 1.0
+    assert lit_proba[-1, 1] == 1.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        lit_lp = lit.predict_log_proba(X)
+        assert lit_lp[0, 0] == 0.0
+        assert lit_lp[-1, 1] == 0.0

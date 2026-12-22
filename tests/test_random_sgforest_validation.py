@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from sklearn.utils import check_random_state
 
 from sgtlearn import RandomSGForestClassifier, RandomSGForestRegressor, SGTRegressor
@@ -103,15 +102,55 @@ def test_bootstrap_keeps_samples_targets_and_weights_aligned() -> None:
     ).fit(X, y, sample_weight=sample_weight)
 
     tree_seed = int(check_random_state(forest_seed).randint(np.iinfo(np.int32).max))
-    indices = check_random_state(tree_seed).randint(0, len(X), 6, dtype=np.int32)
+    probs = sample_weight.astype(np.float64) / sample_weight.sum()
+    indices = check_random_state(tree_seed).choice(
+        len(X), 6, replace=True, p=probs
+    ).astype(np.int32)
     manual = SGTRegressor(
         random_state=tree_seed,
         max_depth=2,
         inner_max_depth=1,
         max_features=None,
-    ).fit(X[indices], y[indices], sample_weight=sample_weight[indices])
+    ).fit(X[indices], y[indices])
 
     np.testing.assert_allclose(forest.estimators_[0].predict(X), manual.predict(X))
+
+
+def test_weighted_bootstrap_handles_sparse_positive_weights() -> None:
+    """Zero-weight rows are never sampled by weighted bootstrap (matches sklearn)."""
+    X = np.arange(40, dtype=np.float32).reshape(20, 2)
+    y_cls = np.array([0] * 19 + [1])
+    y_probs = np.tile(np.array([[0.9, 0.1]], dtype=np.float64), (20, 1))
+    y_probs[-1] = [0.0, 1.0]
+    y_reg = np.arange(20, dtype=np.float64)
+    sw = np.zeros(20, dtype=np.float64)
+    sw[-1] = 1.0
+
+    clf = RandomSGForestClassifier(
+        n_estimators=10, bootstrap=True, random_state=0
+    ).fit(X, y_cls, sample_weight=sw)
+    np.testing.assert_allclose(clf.predict_proba(X), np.tile([0.0, 1.0], (20, 1)))
+
+    clf_probs = RandomSGForestClassifier(
+        n_estimators=10, bootstrap=True, random_state=0
+    ).fit(X, y=None, y_probs=y_probs, sample_weight=sw)
+    np.testing.assert_allclose(
+        clf_probs.predict_proba(X), np.tile([0.0, 1.0], (20, 1))
+    )
+
+    # class_weight zeroing out the majority class also yields valid trees.
+    clf_cw = RandomSGForestClassifier(
+        n_estimators=10,
+        bootstrap=True,
+        class_weight={0: 0.0, 1: 1.0},
+        random_state=0,
+    ).fit(X, y_cls)
+    np.testing.assert_allclose(clf_cw.predict_proba(X), np.tile([0.0, 1.0], (20, 1)))
+
+    reg = RandomSGForestRegressor(
+        n_estimators=10, bootstrap=True, random_state=0
+    ).fit(X, y_reg, sample_weight=sw)
+    np.testing.assert_allclose(reg.predict(X), np.full(20, 19.0))
 
 
 def test_classifier_probabilities_are_the_mean_in_shared_label_space() -> None:

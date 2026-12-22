@@ -117,14 +117,11 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
     auto &result = search.byArity[occupied];
     const double impurity = objective.objective() / nOutputs;
     const double gain = weightScale * (parentImp - impurity);
-    const double score = gain - outerParams.minGainSplit -
-        outerParams.branchingPenalty * static_cast<double>(occupied - 2);
     if (!std::isfinite(gain) || gain <= eps)
       return;
     if (result.found && impurity >= result.childImpurity)
       return;
     result.found = true;
-    result.regularizedGain = score;
     result.chosenK = occupied;
     result.assignments = objective.assignments;
     result.partitionSampleCounts = objective.partitionSampleCounts();
@@ -138,7 +135,12 @@ ShapeBranchAssignmentSearch searchShapeBranchAssignmentFromDiscretizer(
       consider(objective);
       return;
     }
-    // ponytail: rebuild per trial; reuse a scratch accumulator if large-bin profiling warrants it.
+    // When the trailing NaN bin is empty (common no-NaN case), placing it in
+    // any partition leaves all counts, weights, and impurities unchanged.
+    if (sizes.back() == 0 && weights.back() == 0.0) {
+      consider(objective);
+      return;
+    }
     auto labels = objective.assignments;
     labels.back() = 0;
     auto complete = makeObjective(labels, objective.numPartitions);
@@ -351,9 +353,10 @@ void retainShapeBranchingCandidates(
     const std::function<void(
         ShapeBestBranchingState &, const ShapeBranchAssignmentSearchResult &,
         const std::vector<std::vector<std::vector<double>>> &)> &applyTaskFields) {
-  for (auto result : search.byArity) {
-    if (!result.found)
+  for (const auto &entry : search.byArity) {
+    if (!entry.found)
       continue;
+    auto result = entry;
     result.regularizedGain -= pairwisePenalty;
     auto &best = candidates[result.chosenK];
     if (featureHasBetterShapeBranching(result, best, logicalFeatures.front(),

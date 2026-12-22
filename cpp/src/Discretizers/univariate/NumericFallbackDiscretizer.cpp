@@ -4,6 +4,7 @@
 #include "Discretizers/univariate/UnivariateDiscretizer.h"
 #include "algorithms/missing_values.h"
 
+#include <cmath>
 #include <limits>
 #include <type_traits>
 
@@ -57,6 +58,7 @@ public:
     leafStats_.resize(numLeaves_ + 1);
     leafNodeWeights_.assign(numLeaves_ + 1, 0.0);
     leafNumSamples_.resize(numLeaves_ + 1);
+    const bool hasWeights = weights.n_elem > 0;
     for (size_t b = 0; b <= numLeaves_; ++b) {
       leafStats_[b].resize(nOutputs);
       for (size_t o = 0; o < nOutputs; ++o)
@@ -64,7 +66,8 @@ public:
             classesPerOutput.empty() ? 2 : classesPerOutput[o], 0.0);
       leafNumSamples_[b] = inSampleDiscretizations_[b].size();
       for (size_t sample : inSampleDiscretizations_[b]) {
-        const double w = weights(sample);
+        const double w =
+            hasWeights ? static_cast<double>(weights(sample)) : 1.0;
         leafNodeWeights_[b] += w;
         if constexpr (std::is_same_v<Target, double>) {
           const double *pCol = y.colptr(static_cast<arma::uword>(sample));
@@ -143,50 +146,167 @@ std::shared_ptr<InnerDiscretizer<std::vector<double>>> makeFallback(
     const auto &stats = disc->leafStats();
     const auto &weightsByBin = disc->leafNodeWeights();
     const auto &counts = disc->leafNumSamples();
-    auto leftStats = stats.front();
-    for (auto &output : leftStats)
-      std::fill(output.begin(), output.end(), 0.0);
-    const auto addStats = [](auto &destination, const auto &source) {
-      for (size_t o = 0; o < source.size(); ++o)
-        for (size_t j = 0; j < source[o].size(); ++j)
-          destination[o][j] += source[o][j];
-    };
-    // Accumulate each side independently: total-minus-prefix can erase small
-    // remaining weights and moments when one bin dominates the total.
-    std::vector suffixStats(finiteBins + 1, leftStats);
+
+    std::vector<size_t> outputOffsets(nOutputs, 0);
+    size_t stride = 0;
+    for (size_t o = 0; o < nOutputs; ++o) {
+      outputOffsets[o] = stride;
+      stride += classesPerOutput.empty() ? 2 : classesPerOutput[o];
+    }
+
+    // Flatten per-bin stats and build independent suffix sums in one flat
+    // allocation (preserving exact numerical stability without heap churn).
+    std::vector<double> binFlat((finiteBins + 1) * stride, 0.0);
+    for (size_t b = 0; b <= finiteBins; ++b) {
+      double *dst = binFlat.data() + b * stride;
+      for (size_t o = 0; o < nOutputs; ++o) {
+        const size_t len = stats[b][o].size();
+        for (size_t j = 0; j < len; ++j)
+          dst[outputOffsets[o] + j] = stats[b][o][j];
+      }
+    }
+    const double *nanFlat = binFlat.data() + finiteBins * stride;
+    const double nanWeight = weightsByBin.back();
+    const size_t nanCount = counts.back();
+
+    std::vector<double> suffixFlat((finiteBins + 1) * stride, 0.0);
     std::vector<double> suffixWeights(finiteBins + 1, 0.0);
     std::vector<size_t> suffixCounts(finiteBins + 1, 0);
     for (size_t b = finiteBins; b > 0; --b) {
-      suffixStats[b - 1] = suffixStats[b];
-      addStats(suffixStats[b - 1], stats[b - 1]);
+      double *dst = suffixFlat.data() + (b - 1) * stride;
+      const double *next = suffixFlat.data() + b * stride;
+      const double *cur = binFlat.data() + (b - 1) * stride;
+      for (size_t k = 0; k < stride; ++k)
+        dst[k] = next[k] + cur[k];
       suffixWeights[b - 1] = suffixWeights[b] + weightsByBin[b - 1];
       suffixCounts[b - 1] = suffixCounts[b] + counts[b - 1];
     }
+
+    const auto scorePart = [&](const double *flat, double partWeight) -> double {
+      if (partWeight <= 0.0)
+        return 0.0;
+      if (criterion == LearningCriterion::Gini) {
+        double total = 0.0;
+        for (size_t o = 0; o < nOutputs; ++o) {
+          const size_t K = classesPerOutput[o];
+          const double *ptr = flat + outputOffsets[o];
+          double wSum = 0.0, sumSq = 0.0;
+          size_t nonzero = 0;
+          for (size_t c = 0; c < K; ++c) {
+            const double v = ptr[c];
+            if (v > 0.0) {
+              wSum += v;
+              sumSq += v * v;
+              ++nonzero;
+            }
+          }
+          if (wSum > 0.0 && nonzero > 1) {
+            const double g = 1.0 - sumSq / (wSum * wSum);
+            total += g > 0.0 ? g : 0.0;
+          }
+        }
+        return total;
+      }
+      if (criterion == LearningCriterion::Entropy) {
+        double total = 0.0;
+        for (size_t o = 0; o < nOutputs; ++o) {
+          const size_t K = classesPerOutput[o];
+          const double *ptr = flat + outputOffsets[o];
+          double wSum = 0.0;
+          size_t nonzero = 0;
+          for (size_t c = 0; c < K; ++c) {
+            if (ptr[c] > 0.0) {
+              wSum += ptr[c];
+              ++nonzero;
+            }
+          }
+          if (wSum > 0.0 && nonzero > 1) {
+            const double invW = 1.0 / wSum;
+            for (size_t c = 0; c < K; ++c) {
+              const double v = ptr[c];
+              if (v > 0.0) {
+                const double p = v * invW;
+                total -= p * std::log2(p);
+              }
+            }
+          }
+        }
+        return total;
+      }
+      // SquaredError
+      double total = 0.0;
+      const double invW = 1.0 / partWeight;
+      for (size_t o = 0; o < nOutputs; ++o) {
+        const double sumY = flat[2 * o];
+        const double sumY2 = flat[2 * o + 1];
+        const double mean = sumY * invW;
+        const double mse = sumY2 * invW - mean * mean;
+        total += mse > 0.0 ? mse : 0.0;
+      }
+      return total;
+    };
+
+    const auto partFeasible = [minLeafSize](size_t c0, size_t c1) {
+      return (c0 == 0 || c0 >= minLeafSize) && (c1 == 0 || c1 >= minLeafSize);
+    };
+
+    std::vector<double> leftFlat(stride, 0.0);
+    std::vector<double> mergedFlat(stride, 0.0);
     double leftWeight = 0.0;
     size_t leftCount = 0;
     size_t bestCut = 0;
     double bestImpurity = std::numeric_limits<double>::infinity();
+
     for (size_t cut = 0; cut <= finiteBins; ++cut) {
-      std::vector compactStats{leftStats, suffixStats[cut], stats.back()};
-      std::vector<double> compactWeights{
-          leftWeight, suffixWeights[cut], weightsByBin.back()};
-      std::vector<size_t> compactCounts{
-          leftCount, suffixCounts[cut], counts.back()};
-      for (size_t missingBranch = 0; missingBranch < 2; ++missingBranch) {
-        std::vector<size_t> labels{0, 1, missingBranch};
-        auto objective = makeBranchAssignment(
-            criterion, labels, 2, compactStats, compactWeights, compactCounts,
-            classesPerOutput, nOutputs);
-        if (!objective->partitionCountsMeetMinLeaf(minLeafSize))
-          continue;
-        const double impurity = objective->objective();
-        if (std::isfinite(impurity) && impurity < bestImpurity) {
-          bestImpurity = impurity;
+      const double *rightFlat = suffixFlat.data() + cut * stride;
+      const double rightWeight = suffixWeights[cut];
+      const size_t rightCount = suffixCounts[cut];
+      const double totalW = leftWeight + rightWeight + nanWeight;
+
+      // missingBranch = 0 (merge NaNs into left)
+      if (partFeasible(leftCount + nanCount, rightCount)) {
+        const double w0 = leftWeight + nanWeight;
+        const double w1 = rightWeight;
+        const double *p0 = leftFlat.data();
+        if (nanWeight > 0.0) {
+          for (size_t k = 0; k < stride; ++k)
+            mergedFlat[k] = leftFlat[k] + nanFlat[k];
+          p0 = mergedFlat.data();
+        }
+        const double imp =
+            totalW > 0.0
+                ? (w0 * scorePart(p0, w0) + w1 * scorePart(rightFlat, w1)) / totalW
+                : 0.0;
+        if (std::isfinite(imp) && imp < bestImpurity) {
+          bestImpurity = imp;
           bestCut = cut;
         }
       }
+      // missingBranch = 1 (merge NaNs into right)
+      if (partFeasible(leftCount, rightCount + nanCount)) {
+        const double w0 = leftWeight;
+        const double w1 = rightWeight + nanWeight;
+        const double *p1 = rightFlat;
+        if (nanWeight > 0.0) {
+          for (size_t k = 0; k < stride; ++k)
+            mergedFlat[k] = rightFlat[k] + nanFlat[k];
+          p1 = mergedFlat.data();
+        }
+        const double imp =
+            totalW > 0.0
+                ? (w0 * scorePart(leftFlat.data(), w0) + w1 * scorePart(p1, w1)) /
+                      totalW
+                : 0.0;
+        if (std::isfinite(imp) && imp < bestImpurity) {
+          bestImpurity = imp;
+          bestCut = cut;
+        }
+      }
+
       if (cut < finiteBins) {
-        addStats(leftStats, stats[cut]);
+        const double *cur = binFlat.data() + cut * stride;
+        for (size_t k = 0; k < stride; ++k)
+          leftFlat[k] += cur[k];
         leftWeight += weightsByBin[cut];
         leftCount += counts[cut];
       }

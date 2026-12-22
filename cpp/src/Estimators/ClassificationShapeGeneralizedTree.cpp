@@ -230,14 +230,22 @@ void ClassificationShapeGeneralizedTree::fitImpl(
         }
 
         const arma::uvec &subIdx = node.sampleIndices;
-        const arma::fmat Xsub = X.cols(subIdx);
-        const TargetMat ysub = yTarget.cols(subIdx);
+        const bool isRoot = (node.nodeIndex == 0 && subIdx.n_elem == X.n_cols);
+        arma::fmat XsubStorage;
+        TargetMat ysubStorage;
+        arma::Row<float> wsubStorage;
+        if (!isRoot) {
+          XsubStorage = X.cols(subIdx);
+          ysubStorage = yTarget.cols(subIdx);
+          wsubStorage = subSampleWeights(fitSampleWeights_, subIdx);
+        }
+        const arma::fmat &Xsub = isRoot ? X : XsubStorage;
+        const TargetMat &ysub = isRoot ? yTarget : ysubStorage;
+        const arma::Row<float> &wsub = isRoot ? fitSampleWeights_ : wsubStorage;
         const std::vector<size_t> featureSubset = sampleFeatureSubset();
 
         const size_t xSubCols = static_cast<size_t>(Xsub.n_cols);
         std::vector<ShapeBestBranchingState> candidates(maxPartitions + 1);
-        const arma::Row<float> wsub =
-            subSampleWeights(fitSampleWeights_, subIdx);
 
         std::vector<UnivariateProxy> univariateProxies;
         std::vector<RetainedPairCandidate> retainedPairCandidates;
@@ -303,8 +311,10 @@ void ClassificationShapeGeneralizedTree::fitImpl(
               xSubCols, feature.indices, disc, 0.0, applyTaskFields);
           auto featureBest = featureSearch.rawBest;
           std::shared_ptr<InnerDiscretizer<std::vector<double>>> proxyDisc = disc;
-          const bool numericMissing = feature.type == FeatureType::Continuous &&
-              !Xsub.row(feature.indices(0)).is_finite();
+          const bool numericMissing =
+              feature.type == FeatureType::Continuous &&
+              !disc->leafNumSamples().empty() &&
+              disc->leafNumSamples().back() > 0;
           if (!usedAdaptiveFallback &&
               (!featureBest.rootFeasible ||
                (feature.type == FeatureType::Continuous &&
@@ -472,7 +482,7 @@ void ClassificationShapeGeneralizedTree::refreshLeafCaches() {
   leafArgMax_.assign(nNodes * nOutputs_, 0);
   leafProba_.resize(nOutputs_);
   for (size_t o = 0; o < nOutputs_; ++o)
-    leafProba_[o].assign(nNodes * classesPerOutput_[o], 0.0f);
+    leafProba_[o].assign(nNodes * classesPerOutput_[o], 0.0);
 
   for (size_t ni = 0; ni < nNodes && ni < classCounts.size(); ++ni) {
     const auto &h = classCounts[ni];
@@ -481,8 +491,8 @@ void ClassificationShapeGeneralizedTree::refreshLeafCaches() {
       if (!counts.empty())
         leafArgMax_[ni * nOutputs_ + o] = Criterion::argMax(counts);
       const size_t K = classesPerOutput_[o];
-      float *dst = leafProba_[o].data() + ni * K;
-      const float uniform = K > 0 ? 1.f / static_cast<float>(K) : 0.f;
+      double *dst = leafProba_[o].data() + ni * K;
+      const double uniform = K > 0 ? 1.0 / static_cast<double>(K) : 0.0;
       double sum = 0.0;
       for (size_t c = 0; c < K; ++c)
         sum += (c < counts.size()) ? counts[c] : 0.0;
@@ -491,7 +501,7 @@ void ClassificationShapeGeneralizedTree::refreshLeafCaches() {
       } else {
         for (size_t c = 0; c < K; ++c) {
           const double cnt = (c < counts.size()) ? counts[c] : 0.0;
-          dst[c] = static_cast<float>(cnt / sum);
+          dst[c] = cnt / sum;
         }
       }
     }
@@ -540,7 +550,7 @@ ClassificationShapeGeneralizedTree::predict(const arma::fmat &X) const {
 }
 
 void ClassificationShapeGeneralizedTree::predictProbaInto(
-    const arma::fmat &X, const std::vector<float *> &outPtrs) const {
+    const arma::fmat &X, const std::vector<double *> &outPtrs) const {
   constexpr const char *kCaller =
       "ClassificationShapeGeneralizedTree::predictProba";
   validateInputForPredict(X, kCaller);
@@ -555,14 +565,25 @@ void ClassificationShapeGeneralizedTree::predictProbaInto(
 
   if (nOutputs_ == 1) {
     const size_t K = classesPerOutput_[0];
-    const size_t rowBytes = K * sizeof(float);
-    const float *probaTable = leafProba_[0].data();
-    float *dst = outPtrs[0];
-    for (size_t s = 0; s < n_samples; ++s) {
-      const arma::uword col = static_cast<arma::uword>(s);
-      const size_t leafIdx =
-          routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
-      std::memcpy(dst + s * K, probaTable + leafIdx * K, rowBytes);
+    const size_t rowBytes = K * sizeof(double);
+    const double *probaTable = leafProba_[0].data();
+    double *dst = outPtrs[0];
+    if (K == 2) {
+      for (size_t s = 0; s < n_samples; ++s) {
+        const arma::uword col = static_cast<arma::uword>(s);
+        const size_t leafIdx =
+            routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+        const double *src = probaTable + leafIdx * 2;
+        dst[s * 2] = src[0];
+        dst[s * 2 + 1] = src[1];
+      }
+    } else {
+      for (size_t s = 0; s < n_samples; ++s) {
+        const arma::uword col = static_cast<arma::uword>(s);
+        const size_t leafIdx =
+            routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+        std::memcpy(dst + s * K, probaTable + leafIdx * K, rowBytes);
+      }
     }
   } else {
     const size_t nOut = nOutputs_;
@@ -573,7 +594,7 @@ void ClassificationShapeGeneralizedTree::predictProbaInto(
       for (size_t o = 0; o < nOut; ++o) {
         const size_t K = classesPerOutput_[o];
         std::memcpy(outPtrs[o] + s * K,
-                    leafProba_[o].data() + leafIdx * K, K * sizeof(float));
+                    leafProba_[o].data() + leafIdx * K, K * sizeof(double));
       }
     }
   }
@@ -587,13 +608,20 @@ ClassificationShapeGeneralizedTree::predictProba(const arma::fmat &X) const {
 
   const size_t n_samples = X.n_cols;
   std::vector<arma::fmat> probas;
-  std::vector<float *> outPtrs;
   probas.reserve(nOutputs_);
-  outPtrs.reserve(nOutputs_);
-  for (size_t o = 0; o < nOutputs_; ++o) {
+  for (size_t o = 0; o < nOutputs_; ++o)
     probas.emplace_back(classesPerOutput_[o], n_samples);
-    outPtrs.push_back(probas.back().memptr());
+  for (size_t s = 0; s < n_samples; ++s) {
+    const arma::uword col = static_cast<arma::uword>(s);
+    const size_t leafIdx =
+        routeSampleColToLeafIndex(X, X.colptr(col), col, kCaller);
+    for (size_t o = 0; o < nOutputs_; ++o) {
+      const size_t K = classesPerOutput_[o];
+      const double *src = leafProba_[o].data() + leafIdx * K;
+      float *dst = probas[o].colptr(col);
+      for (size_t c = 0; c < K; ++c)
+        dst[c] = static_cast<float>(src[c]);
+    }
   }
-  predictProbaInto(X, outPtrs);
   return probas;
 }

@@ -206,6 +206,12 @@ def test_literati_sklearn_search_fits_and_refits(randomized, regression):
         assert _LITERATI_RESOURCE_KEYS.isdisjoint(grid)
     for combo in ParameterGrid(space):
         assert 0.0 <= combo["alpha_"] <= combo["lambda_"] <= 1e-2
+    default_lit = LiteratiClassifier()
+    assert default_lit.lambda_ in _LITERATI_LAMBDA_VALUES
+    assert any(
+        c["lambda_"] == default_lit.lambda_ and c["alpha_"] == default_lit.alpha_
+        for c in ParameterGrid(space)
+    )
     X = np.arange(80.0).reshape(40, 2)
     y = np.sin(X[:, 0]) if regression else (X[:, 0] > 40).astype(int)
     model_type = LiteratiRegressor if regression else LiteratiClassifier

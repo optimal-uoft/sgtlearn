@@ -52,6 +52,9 @@ public:
     const size_t nCols =
         probs_ ? static_cast<size_t>(probs_->n_cols)
                : static_cast<size_t>(labels_->n_cols);
+    if (nCols == 0)
+      throw std::invalid_argument(
+          "ClassificationSplitter::makeRoot: cannot split empty sample interval");
     if (probs_) {
       for (size_t idx = 0; idx < nCols; ++idx) {
         const double w = static_cast<double>(sampleWeights(idx));
@@ -104,6 +107,9 @@ protected:
   std::vector<size_t> outputOffsets_;
   size_t nOutputs_;
   size_t totalClasses_ = 0;
+  bool highWeightDynamicRange_ = false;
+  std::vector<double> leftFlatBuf_;
+  std::vector<double> rightFlatBuf_;
 
   void initLayout() {
     outputOffsets_.resize(nOutputs_);
@@ -112,6 +118,19 @@ protected:
       outputOffsets_[o] = totalClasses_;
       totalClasses_ += classesPerOutput[o];
     }
+    double minPosW = std::numeric_limits<double>::infinity();
+    double maxW = 0.0;
+    for (arma::uword i = 0; i < sampleWeights.n_elem; ++i) {
+      const double w = static_cast<double>(sampleWeights(i));
+      if (w > 0.0) {
+        if (w < minPosW)
+          minPosW = w;
+        if (w > maxW)
+          maxW = w;
+      }
+    }
+    highWeightDynamicRange_ =
+        (maxW > 0.0 && std::isfinite(minPosW) && maxW > 1e6 * minPosW);
   }
 
   std::vector<std::vector<double>> makeEmptyStats() override {
@@ -160,47 +179,86 @@ protected:
       return false;
 
     const auto &parentStats = getStats(split);
-    std::vector<double> leftFlat(totalClasses_, 0.0);
-    std::vector<double> rightFlat(totalClasses_, 0.0);
-    for (size_t o = 0; o < nOutputs_; ++o) {
-      const size_t K = classesPerOutput[o];
-      const size_t off = outputOffsets_[o];
-      const double *src = parentStats[o].data();
-      for (size_t c = 0; c < K; ++c)
-        rightFlat[off + c] = src[c];
+    leftFlatBuf_.assign(totalClasses_, 0.0);
+    rightFlatBuf_.assign(totalClasses_, 0.0);
+    std::vector<double> &leftFlat = leftFlatBuf_;
+    std::vector<double> &rightFlat = rightFlatBuf_;
+
+    const bool isSoft = (probs_ != nullptr);
+    const float *xPtr = X.memptr();
+    const float *wPtr = sampleWeights.memptr();
+
+    // When sample weights span > 6 orders of magnitude, running subtraction
+    // can suffer catastrophic cancellation in rightFlat and Wr. Precompute
+    // exact suffix histograms and suffix weights in that case.
+    std::vector<double> suffixFlat;
+    std::vector<double> suffixWeights;
+    const bool useSuffix = highWeightDynamicRange_;
+    if (useSuffix) {
+      suffixFlat.assign((N + 1) * totalClasses_, 0.0);
+      suffixWeights.assign(N + 1, 0.0);
+      for (size_t offset = N; offset > 0; --offset) {
+        const size_t idx = split.start + offset - 1;
+        const double w = static_cast<double>(wPtr[idx]);
+        suffixWeights[offset - 1] = suffixWeights[offset] + w;
+        double *dst = suffixFlat.data() + (offset - 1) * totalClasses_;
+        const double *src = suffixFlat.data() + offset * totalClasses_;
+        std::copy(src, src + totalClasses_, dst);
+        if (isSoft) {
+          const double *pCol = probs_->colptr(static_cast<arma::uword>(idx));
+          for (size_t k = 0; k < totalClasses_; ++k)
+            dst[k] += w * pCol[k];
+        } else {
+          for (size_t o = 0; o < nOutputs_; ++o) {
+            const size_t flatIdx =
+                outputOffsets_[o] +
+                (*labels_)(static_cast<arma::uword>(o),
+                           static_cast<arma::uword>(idx));
+            dst[flatIdx] += w;
+          }
+        }
+      }
+    } else {
+      for (size_t o = 0; o < nOutputs_; ++o) {
+        const size_t K = classesPerOutput[o];
+        const size_t off = outputOffsets_[o];
+        const double *src = parentStats[o].data();
+        for (size_t c = 0; c < K; ++c)
+          rightFlat[off + c] = src[c];
+      }
     }
 
-    const auto scoreFlat = [&](const std::vector<double> &flat) -> double {
+    const auto scoreFlat = [&](const double *flat) -> double {
       double total = 0.0;
       for (size_t o = 0; o < nOutputs_; ++o) {
         const size_t K = classesPerOutput[o];
-        const double *ptr = flat.data() + outputOffsets_[o];
+        const double *ptr = flat + outputOffsets_[o];
         if constexpr (IsGini) {
           double wSum = 0.0;
+          double sumSq = 0.0;
+          size_t nonzero = 0;
           for (size_t c = 0; c < K; ++c) {
-            if (ptr[c] > 0.0)
-              wSum += ptr[c];
-          }
-          if (wSum > 0.0) {
-            const double invW = 1.0 / wSum;
-            double sumP2 = 0.0;
-            for (size_t c = 0; c < K; ++c) {
-              const double v = ptr[c];
-              if (v > 0.0) {
-                const double p = v * invW;
-                sumP2 += p * p;
-              }
+            const double v = ptr[c];
+            if (v > 0.0) {
+              wSum += v;
+              sumSq += v * v;
+              ++nonzero;
             }
-            const double g = 1.0 - sumP2;
+          }
+          if (wSum > 0.0 && nonzero > 1) {
+            const double g = 1.0 - sumSq / (wSum * wSum);
             total += g > 0.0 ? g : 0.0;
           }
         } else {
           double wSum = 0.0;
+          size_t nonzero = 0;
           for (size_t c = 0; c < K; ++c) {
-            if (ptr[c] > 0.0)
+            if (ptr[c] > 0.0) {
               wSum += ptr[c];
+              ++nonzero;
+            }
           }
-          if (wSum > 0.0) {
+          if (wSum > 0.0 && nonzero > 1) {
             const double invW = 1.0 / wSum;
             for (size_t c = 0; c < K; ++c) {
               const double v = ptr[c];
@@ -215,18 +273,13 @@ protected:
       return total;
     };
 
-    std::vector<double> foundLeftFlat;
-    std::vector<double> foundRightFlat;
     double bestProxyImprovement = -std::numeric_limits<double>::infinity();
     double bestLeftScore = 0.0;
     double bestRightScore = 0.0;
     size_t bestSplitIdx = 0;
     bool found = false;
 
-    const bool isSoft = (probs_ != nullptr);
-    const float *xPtr = X.memptr();
-    const float *wPtr = sampleWeights.memptr();
-
+    double runningWl = 0.0;
     for (size_t i = split.start + 1; i <= split.end; ++i) {
       const float currValue = xPtr[i];
       if (!missing_values::is_finite(currValue))
@@ -234,12 +287,18 @@ protected:
 
       const size_t prevIdx = i - 1;
       const double w = static_cast<double>(wPtr[prevIdx]);
+      runningWl += w;
       if (isSoft) {
         const double *pCol = probs_->colptr(static_cast<arma::uword>(prevIdx));
-        for (size_t k = 0; k < totalClasses_; ++k) {
-          const double wp = w * pCol[k];
-          leftFlat[k] += wp;
-          rightFlat[k] -= wp;
+        if (useSuffix) {
+          for (size_t k = 0; k < totalClasses_; ++k)
+            leftFlat[k] += w * pCol[k];
+        } else {
+          for (size_t k = 0; k < totalClasses_; ++k) {
+            const double wp = w * pCol[k];
+            leftFlat[k] += wp;
+            rightFlat[k] -= wp;
+          }
         }
       } else {
         for (size_t o = 0; o < nOutputs_; ++o) {
@@ -248,7 +307,8 @@ protected:
               (*labels_)(static_cast<arma::uword>(o),
                          static_cast<arma::uword>(prevIdx));
           leftFlat[flatIdx] += w;
-          rightFlat[flatIdx] -= w;
+          if (!useSuffix)
+            rightFlat[flatIdx] -= w;
         }
       }
 
@@ -265,10 +325,12 @@ protected:
       if (!missing_values::is_distinct_split_value(prevValue, currValue))
         continue;
 
-      const double Wl = intervalWeight(split.start, prevIdx);
-      const double Wr = intervalWeight(i, split.end);
-      const double leftScore = scoreFlat(leftFlat);
-      const double rightScore = scoreFlat(rightFlat);
+      const double Wl = useSuffix ? runningWl : intervalWeight(split.start, prevIdx);
+      const double Wr = useSuffix ? suffixWeights[Nl] : intervalWeight(i, split.end);
+      const double *rPtr =
+          useSuffix ? (suffixFlat.data() + Nl * totalClasses_) : rightFlat.data();
+      const double leftScore = scoreFlat(leftFlat.data());
+      const double rightScore = scoreFlat(rPtr);
       const double proxyImprovement = -Wr * rightScore - Wl * leftScore;
       if (proxyImprovement <= bestProxyImprovement)
         continue;
@@ -278,21 +340,23 @@ protected:
       bestSplitIdx = i;
       bestLeftScore = leftScore;
       bestRightScore = rightScore;
-      foundLeftFlat = leftFlat;
-      foundRightFlat = rightFlat;
     }
 
     if (!found)
       return false;
 
     const size_t i = bestSplitIdx;
-    const double Wl = intervalWeight(split.start, i - 1);
-    const double Wr = intervalWeight(i, split.end);
+    const size_t bestNl = i - split.start;
+    const double Wl =
+        useSuffix ? (suffixWeights[0] - suffixWeights[bestNl])
+                  : intervalWeight(split.start, i - 1);
+    const double Wr =
+        useSuffix ? suffixWeights[bestNl] : intervalWeight(i, split.end);
     split.threshold = missing_values::midpoint_threshold(xPtr[i - 1], xPtr[i]);
 
     split.leftStart = split.start;
     split.leftEnd = i - 1;
-    split.leftNumSamples = i - split.start;
+    split.leftNumSamples = bestNl;
     split.leftWeight = Wl;
     split.leftScore = bestLeftScore;
 
@@ -310,20 +374,34 @@ protected:
             : static_cast<double>(N) / static_cast<double>(X.n_cols);
     split.informationGain = weightScale * gain;
 
-    std::vector<std::vector<double>> leftNested(nOutputs_);
-    std::vector<std::vector<double>> rightNested(nOutputs_);
-    for (size_t o = 0; o < nOutputs_; ++o) {
-      const size_t K = classesPerOutput[o];
-      const size_t off = outputOffsets_[o];
-      leftNested[o].resize(K);
-      rightNested[o].resize(K);
-      for (size_t c = 0; c < K; ++c) {
-        const double lv = foundLeftFlat[off + c];
-        const double rv = foundRightFlat[off + c];
-        leftNested[o][c] = lv > 0.0 ? lv : 0.0;
-        rightNested[o][c] = rv > 0.0 ? rv : 0.0;
+    // Accumulate winning child histograms directly (zero subtraction drift).
+    auto leftNested = makeEmptyStats();
+    auto rightNested = makeEmptyStats();
+    const auto accumRange = [&](size_t from, size_t to,
+                                std::vector<std::vector<double>> &dstNested) {
+      if (isSoft) {
+        for (size_t idx = from; idx <= to; ++idx) {
+          const double w = static_cast<double>(wPtr[idx]);
+          const double *pCol = probs_->colptr(static_cast<arma::uword>(idx));
+          for (size_t o = 0; o < nOutputs_; ++o) {
+            const size_t K = classesPerOutput[o];
+            const double *pOut = pCol + outputOffsets_[o];
+            double *dst = dstNested[o].data();
+            for (size_t c = 0; c < K; ++c)
+              dst[c] += w * pOut[c];
+          }
+        }
+      } else {
+        for (size_t idx = from; idx <= to; ++idx) {
+          const double w = static_cast<double>(wPtr[idx]);
+          for (size_t o = 0; o < nOutputs_; ++o)
+            dstNested[o][(*labels_)(static_cast<arma::uword>(o),
+                                    static_cast<arma::uword>(idx))] += w;
+        }
       }
-    }
+    };
+    accumRange(split.leftStart, split.leftEnd, leftNested);
+    accumRange(split.rightStart, split.rightEnd, rightNested);
     childrenSplitStats[split.start][split.end] = {std::move(leftNested),
                                                   std::move(rightNested)};
     return true;

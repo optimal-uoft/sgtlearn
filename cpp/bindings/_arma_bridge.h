@@ -108,8 +108,10 @@ ArmaMatBridge<T> asSamplesByFeatures(const py::array &X,
 
   const auto nSamples = static_cast<arma::uword>(owner.shape(0));
   const auto nFeatures = static_cast<arma::uword>(owner.shape(1));
-  arma::Mat<T> view(static_cast<T *>(owner.mutable_data()), nFeatures,
-                    nSamples, /*copy_aux_mem=*/false, /*strict=*/true);
+  // Bridge views are read-only on the C++ side; const_cast avoids rejecting
+  // read-only C-contiguous NumPy buffers (memmaps, broadcast views, pandas CoW).
+  arma::Mat<T> view(const_cast<T *>(owner.data()), nFeatures, nSamples,
+                    /*copy_aux_mem=*/false, /*strict=*/true);
   return ArmaMatBridge<T>(std::move(owner), std::move(view));
 }
 
@@ -140,7 +142,7 @@ ArmaMatBridge<T> asSamplesByOutputs(const py::array &y,
     detail::throwShape(name, "1-D (n_samples,) or 2-D (n_samples, n_outputs)",
                        owner.ndim());
   }
-  arma::Mat<T> view(static_cast<T *>(owner.mutable_data()), nOutputs, nSamples,
+  arma::Mat<T> view(const_cast<T *>(owner.data()), nOutputs, nSamples,
                     /*copy_aux_mem=*/false, /*strict=*/true);
   return ArmaMatBridge<T>(std::move(owner), std::move(view));
 }
@@ -179,7 +181,7 @@ ArmaRowBridge<T> as1DRow(const py::array &v, const char *name = "v") {
   auto owner = detail::acquireCStyle<T>(v);
   if (owner.ndim() != 1)
     detail::throwShape(name, "1-D", owner.ndim());
-  arma::Row<T> view(static_cast<T *>(owner.mutable_data()),
+  arma::Row<T> view(const_cast<T *>(owner.data()),
                     static_cast<arma::uword>(owner.shape(0)),
                     /*copy_aux_mem=*/false, /*strict=*/true);
   return ArmaRowBridge<T>(std::move(owner), std::move(view));

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -970,33 +971,19 @@ public:
         std::atomic<bool> non_finite{false};
         const bool all_single_cut = flat_tree_.max_thresholds <= 1;
         auto run_chunk = [&](std::size_t begin, std::size_t end) {
-            if (all_single_cut) {
-                predict_proba_chunk<true>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            if (check_finite) {
+                if (all_single_cut)
+                    predict_proba_chunk<true, true>(x_ptr, out_ptr, begin, end, non_finite);
+                else
+                    predict_proba_chunk<false, true>(x_ptr, out_ptr, begin, end, non_finite);
             } else {
-                predict_proba_chunk<false>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+                if (all_single_cut)
+                    predict_proba_chunk<true, false>(x_ptr, out_ptr, begin, end, non_finite);
+                else
+                    predict_proba_chunk<false, false>(x_ptr, out_ptr, begin, end, non_finite);
             }
         };
-        {
-            py::gil_scoped_release release;
-            constexpr std::size_t kParallelPredictRows = 65536;
-            if (n_rows >= kParallelPredictRows && predict_threads_ > 1) {
-                const std::size_t n_threads = std::min(predict_threads_, n_rows / 16384);
-                const std::size_t chunk = (n_rows + n_threads - 1) / n_threads;
-                std::vector<std::thread> threads;
-                threads.reserve(n_threads - 1);
-                for (std::size_t t = 0; t + 1 < n_threads; ++t) {
-                    const std::size_t begin = t * chunk;
-                    const std::size_t end = std::min(n_rows, begin + chunk);
-                    if (begin >= end) break;
-                    threads.emplace_back([&, begin, end] { run_chunk(begin, end); });
-                }
-                const std::size_t last_begin = (n_threads - 1) * chunk;
-                if (last_begin < n_rows) run_chunk(last_begin, n_rows);
-                for (auto& th : threads) th.join();
-            } else if (n_rows > 0) {
-                run_chunk(0, n_rows);
-            }
-        }
+        dispatch_predict_chunks(n_rows, run_chunk);
         if (check_finite && non_finite.load(std::memory_order_relaxed))
             throw std::invalid_argument("X must contain only finite values");
         return result;
@@ -1099,16 +1086,20 @@ private:
                     for (const std::size_t c : *counts) total += c;
                 }
                 if (counts && total > 0) {
-                    const double inv_total = 1.0 / static_cast<double>(total);
+                    const double total_d = static_cast<double>(total);
                     for (std::size_t c = 0; c < n_classes_; ++c) {
                         flat_tree_.leaf_probs.push_back(
-                            static_cast<double>((*counts)[c]) * inv_total);
+                            static_cast<double>((*counts)[c]) / total_d);
                     }
                 } else {
-                    const auto pred = static_cast<std::size_t>(node.prediction);
+                    const bool valid_pred =
+                        node.prediction >= 0.0 &&
+                        static_cast<std::size_t>(node.prediction) < n_classes_;
+                    const std::size_t pred =
+                        valid_pred ? static_cast<std::size_t>(node.prediction) : n_classes_;
                     for (std::size_t c = 0; c < n_classes_; ++c) {
                         flat_tree_.leaf_probs.push_back(
-                            pred < n_classes_
+                            valid_pred
                                 ? (c == pred ? 1.0 : 0.0)
                                 : (1.0 / static_cast<double>(n_classes_)));
                     }
@@ -1265,16 +1256,82 @@ private:
         shape_cache_.clear();
     }
 
-    template <bool AllSingleCut, typename OutT>
+    template <typename ChunkFn>
+    void dispatch_predict_chunks(std::size_t n_rows, ChunkFn&& run_chunk) const {
+        if (n_rows == 0)
+            return;
+        py::gil_scoped_release release;
+        constexpr std::size_t kParallelPredictRows = 65536;
+        if (n_rows >= kParallelPredictRows && predict_threads_ > 1) {
+            const std::size_t n_threads = std::min(predict_threads_, n_rows / 16384);
+            const std::size_t chunk = (n_rows + n_threads - 1) / n_threads;
+            struct ThreadGuard {
+                std::vector<std::thread> threads;
+                ~ThreadGuard() {
+                    for (auto& th : threads) {
+                        if (th.joinable()) th.join();
+                    }
+                }
+            } guard;
+            guard.threads.reserve(n_threads - 1);
+            for (std::size_t t = 0; t + 1 < n_threads; ++t) {
+                const std::size_t begin = t * chunk;
+                const std::size_t end = std::min(n_rows, begin + chunk);
+                if (begin >= end) break;
+                guard.threads.emplace_back([&, begin, end] { run_chunk(begin, end); });
+            }
+            const std::size_t last_begin = (n_threads - 1) * chunk;
+            if (last_begin < n_rows) run_chunk(last_begin, n_rows);
+        } else {
+            run_chunk(0, n_rows);
+        }
+    }
+
+    template <bool AllSingleCut>
+    inline std::uint32_t route_flat_row(
+        const double* __restrict row_ptr,
+        const FlatNode* __restrict nodes,
+        const double* __restrict thresh) const noexcept {
+        std::uint32_t idx = 0;
+        if constexpr (AllSingleCut) {
+            while (nodes[idx].feature >= 0) {
+                const FlatNode& node = nodes[idx];
+                idx = node.child[row_ptr[node.feature] > node.threshold_or_pred];
+            }
+        } else {
+            while (nodes[idx].feature >= 0) {
+                const FlatNode& node = nodes[idx];
+                const double val = row_ptr[node.feature];
+                const std::uint32_t k = node.n_thresholds;
+                std::size_t bin;
+                if (k == 1) {
+                    bin = static_cast<std::size_t>(val > node.threshold_or_pred);
+                } else if (k <= 8) {
+                    const double* __restrict t = thresh + node.thresh_offset;
+                    bin = 0;
+                    for (std::uint32_t i = 0; i < k; ++i) bin += (val > t[i]);
+                } else {
+                    const double* __restrict t = thresh + node.thresh_offset;
+                    bin = static_cast<std::size_t>(std::lower_bound(t, t + k, val) - t);
+                }
+                idx = node.child[bin & 1U];
+            }
+        }
+        return idx;
+    }
+
+    template <bool AllSingleCut, bool CheckFinite, typename OutT>
     void predict_chunk(const double* __restrict x_ptr, OutT* __restrict out_ptr,
                        std::size_t row_begin, std::size_t row_end,
-                       bool check_finite, std::atomic<bool>& non_finite) const {
+                       std::atomic<bool>& non_finite) const {
         const std::size_t nf = n_features_;
         const FlatNode* __restrict nodes = flat_tree_.nodes.data();
         const double* __restrict thresh = flat_tree_.thresholds.data();
         for (std::size_t row = row_begin; row < row_end; ++row) {
             const double* __restrict row_ptr = x_ptr + row * nf;
-            if (check_finite) {
+            if constexpr (CheckFinite) {
+                if ((row & 255U) == 0 && non_finite.load(std::memory_order_relaxed))
+                    return;
                 for (std::size_t feature = 0; feature < nf; ++feature) {
                     if (!std::isfinite(row_ptr[feature])) {
                         non_finite.store(true, std::memory_order_relaxed);
@@ -1282,47 +1339,47 @@ private:
                     }
                 }
             }
-            std::uint32_t idx = 0;
-            if constexpr (AllSingleCut) {
-                while (nodes[idx].feature >= 0) {
-                    const FlatNode& node = nodes[idx];
-                    idx = node.child[row_ptr[node.feature] > node.threshold_or_pred];
-                }
-            } else {
-                while (nodes[idx].feature >= 0) {
-                    const FlatNode& node = nodes[idx];
-                    const double val = row_ptr[node.feature];
-                    const std::uint32_t k = node.n_thresholds;
-                    std::size_t bin;
-                    if (k == 1) {
-                        bin = static_cast<std::size_t>(val > node.threshold_or_pred);
-                    } else if (k <= 8) {
-                        const double* __restrict t = thresh + node.thresh_offset;
-                        bin = 0;
-                        for (std::uint32_t i = 0; i < k; ++i) bin += (val > t[i]);
-                    } else {
-                        const double* __restrict t = thresh + node.thresh_offset;
-                        bin = static_cast<std::size_t>(std::lower_bound(t, t + k, val) - t);
-                    }
-                    idx = node.child[bin & 1U];
-                }
-            }
+            const std::uint32_t idx = route_flat_row<AllSingleCut>(row_ptr, nodes, thresh);
             out_ptr[row] = static_cast<OutT>(nodes[idx].threshold_or_pred);
         }
     }
 
-    template <bool AllSingleCut>
+    template <bool AllSingleCut, bool CheckFinite>
     void predict_proba_chunk(const double* __restrict x_ptr, double* __restrict out_ptr,
                              std::size_t row_begin, std::size_t row_end,
-                             bool check_finite, std::atomic<bool>& non_finite) const {
+                             std::atomic<bool>& non_finite) const {
         const std::size_t nf = n_features_;
         const std::size_t nc = n_classes_;
         const FlatNode* __restrict nodes = flat_tree_.nodes.data();
         const double* __restrict thresh = flat_tree_.thresholds.data();
         const double* __restrict probs = flat_tree_.leaf_probs.data();
+        if (nc == 2) {
+            for (std::size_t row = row_begin; row < row_end; ++row) {
+                const double* __restrict row_ptr = x_ptr + row * nf;
+                if constexpr (CheckFinite) {
+                    if ((row & 255U) == 0 && non_finite.load(std::memory_order_relaxed))
+                        return;
+                    for (std::size_t feature = 0; feature < nf; ++feature) {
+                        if (!std::isfinite(row_ptr[feature])) {
+                            non_finite.store(true, std::memory_order_relaxed);
+                            return;
+                        }
+                    }
+                }
+                const std::uint32_t idx = route_flat_row<AllSingleCut>(row_ptr, nodes, thresh);
+                const double* __restrict leaf_p = probs + nodes[idx].thresh_offset;
+                double* __restrict dst = out_ptr + row * 2;
+                dst[0] = leaf_p[0];
+                dst[1] = leaf_p[1];
+            }
+            return;
+        }
+        const std::size_t row_bytes = nc * sizeof(double);
         for (std::size_t row = row_begin; row < row_end; ++row) {
             const double* __restrict row_ptr = x_ptr + row * nf;
-            if (check_finite) {
+            if constexpr (CheckFinite) {
+                if ((row & 255U) == 0 && non_finite.load(std::memory_order_relaxed))
+                    return;
                 for (std::size_t feature = 0; feature < nf; ++feature) {
                     if (!std::isfinite(row_ptr[feature])) {
                         non_finite.store(true, std::memory_order_relaxed);
@@ -1330,34 +1387,8 @@ private:
                     }
                 }
             }
-            std::uint32_t idx = 0;
-            if constexpr (AllSingleCut) {
-                while (nodes[idx].feature >= 0) {
-                    const FlatNode& node = nodes[idx];
-                    idx = node.child[row_ptr[node.feature] > node.threshold_or_pred];
-                }
-            } else {
-                while (nodes[idx].feature >= 0) {
-                    const FlatNode& node = nodes[idx];
-                    const double val = row_ptr[node.feature];
-                    const std::uint32_t k = node.n_thresholds;
-                    std::size_t bin;
-                    if (k == 1) {
-                        bin = static_cast<std::size_t>(val > node.threshold_or_pred);
-                    } else if (k <= 8) {
-                        const double* __restrict t = thresh + node.thresh_offset;
-                        bin = 0;
-                        for (std::uint32_t i = 0; i < k; ++i) bin += (val > t[i]);
-                    } else {
-                        const double* __restrict t = thresh + node.thresh_offset;
-                        bin = static_cast<std::size_t>(std::lower_bound(t, t + k, val) - t);
-                    }
-                    idx = node.child[bin & 1U];
-                }
-            }
-            const double* __restrict leaf_p = probs + nodes[idx].thresh_offset;
-            double* __restrict dst = out_ptr + row * nc;
-            for (std::size_t c = 0; c < nc; ++c) dst[c] = leaf_p[c];
+            const std::uint32_t idx = route_flat_row<AllSingleCut>(row_ptr, nodes, thresh);
+            std::memcpy(out_ptr + row * nc, probs + nodes[idx].thresh_offset, row_bytes);
         }
     }
 
@@ -1375,33 +1406,19 @@ private:
         std::atomic<bool> non_finite{false};
         const bool all_single_cut = flat_tree_.max_thresholds <= 1;
         auto run_chunk = [&](std::size_t begin, std::size_t end) {
-            if (all_single_cut) {
-                predict_chunk<true>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+            if (check_finite) {
+                if (all_single_cut)
+                    predict_chunk<true, true>(x_ptr, out_ptr, begin, end, non_finite);
+                else
+                    predict_chunk<false, true>(x_ptr, out_ptr, begin, end, non_finite);
             } else {
-                predict_chunk<false>(x_ptr, out_ptr, begin, end, check_finite, non_finite);
+                if (all_single_cut)
+                    predict_chunk<true, false>(x_ptr, out_ptr, begin, end, non_finite);
+                else
+                    predict_chunk<false, false>(x_ptr, out_ptr, begin, end, non_finite);
             }
         };
-        {
-            py::gil_scoped_release release;
-            constexpr std::size_t kParallelPredictRows = 65536;
-            if (n_rows >= kParallelPredictRows && predict_threads_ > 1) {
-                const std::size_t n_threads = std::min(predict_threads_, n_rows / 16384);
-                const std::size_t chunk = (n_rows + n_threads - 1) / n_threads;
-                std::vector<std::thread> threads;
-                threads.reserve(n_threads - 1);
-                for (std::size_t t = 0; t + 1 < n_threads; ++t) {
-                    const std::size_t begin = t * chunk;
-                    const std::size_t end = std::min(n_rows, begin + chunk);
-                    if (begin >= end) break;
-                    threads.emplace_back([&, begin, end] { run_chunk(begin, end); });
-                }
-                const std::size_t last_begin = (n_threads - 1) * chunk;
-                if (last_begin < n_rows) run_chunk(last_begin, n_rows);
-                for (auto& th : threads) th.join();
-            } else if (n_rows > 0) {
-                run_chunk(0, n_rows);
-            }
-        }
+        dispatch_predict_chunks(n_rows, run_chunk);
         if (check_finite && non_finite.load(std::memory_order_relaxed))
             throw std::invalid_argument("X must contain only finite values");
         return result;

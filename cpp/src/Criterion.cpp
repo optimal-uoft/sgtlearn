@@ -16,11 +16,14 @@ double Criterion::entropy(
   double total = 0.0;
   for (const auto &block : countsByOutput) {
     double blockWeight = 0.0;
+    size_t nonzero = 0;
     for (double count : block) {
-      if (count > 0.0)
+      if (count > 0.0) {
         blockWeight += count;
+        ++nonzero;
+      }
     }
-    if (blockWeight <= 0.0)
+    if (blockWeight <= 0.0 || nonzero <= 1)
       continue;
     const double invW = 1.0 / blockWeight;
     for (double count : block) {
@@ -37,21 +40,18 @@ double Criterion::gini(const std::vector<std::vector<double>> &countsByOutput) {
   double total = 0.0;
   for (const auto &block : countsByOutput) {
     double blockWeight = 0.0;
+    double sumSq = 0.0;
+    size_t nonzero = 0;
     for (double count : block) {
-      if (count > 0.0)
+      if (count > 0.0) {
         blockWeight += count;
+        sumSq += count * count;
+        ++nonzero;
+      }
     }
-    if (blockWeight <= 0.0)
+    if (blockWeight <= 0.0 || nonzero <= 1)
       continue;
-    const double invW = 1.0 / blockWeight;
-    double sumP2 = 0.0;
-    for (double count : block) {
-      if (count <= 0.0)
-        continue;
-      const double p = count * invW;
-      sumP2 += p * p;
-    }
-    const double g = 1.0 - sumP2;
+    const double g = 1.0 - sumSq / (blockWeight * blockWeight);
     total += g > 0.0 ? g : 0.0;
   }
   return total;

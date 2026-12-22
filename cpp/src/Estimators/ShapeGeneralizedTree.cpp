@@ -82,6 +82,15 @@ size_t ShapeGeneralizedTree::numLeaves() const {
 
 size_t ShapeGeneralizedTree::numNodes() const { return nodes_.size(); }
 
+size_t ShapeGeneralizedTree::depth() const {
+  size_t maxDepth = 0;
+  for (const auto &node : nodes_) {
+    if (node.height > maxDepth)
+      maxDepth = node.height;
+  }
+  return maxDepth;
+}
+
 bool ShapeGeneralizedTree::hasPairNodes() const {
   return std::any_of(nodes_.begin(), nodes_.end(),
                      [](const ShapeFunctionNode &node) {
@@ -136,6 +145,9 @@ ShapeFunctionNode ShapeGeneralizedTree::prepareFitState(
     throw std::invalid_argument(
         std::string(caller) + ": X must have at least one feature (row)");
   const size_t n = X.n_cols;
+  if (n == 0)
+    throw std::invalid_argument(
+        std::string(caller) + ": X must have at least one sample (column)");
   if (sampleWeights.n_elem != n)
     throw std::invalid_argument(
         std::string(caller) +

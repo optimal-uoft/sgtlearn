@@ -51,6 +51,7 @@ def _parallel_fit_tree(
     X: np.ndarray,
     y: Any,
     sample_weight: np.ndarray | None,
+    sampling_probs: np.ndarray | None,
     tree_kw: dict[str, Any],
     tree_factory: Any,
     processed_features: ProcessedFeatures | None,
@@ -60,13 +61,18 @@ def _parallel_fit_tree(
     """Fit one bootstrapped (or full) base tree; module-level for ``joblib`` workers."""
     if bootstrap:
         boot_rng = check_random_state(tree_seed)
-        indices = boot_rng.randint(0, n_samples, n_bootstrap, dtype=np.int32)
+        if sampling_probs is None:
+            indices = boot_rng.randint(0, n_samples, n_bootstrap, dtype=np.int32)
+        else:
+            indices = boot_rng.choice(
+                n_samples, n_bootstrap, replace=True, p=sampling_probs
+            ).astype(np.int32)
         X_b = X[indices]
         if is_probs and isinstance(y, list):
             y_b = [p[indices] for p in y]
         else:
             y_b = y[indices]
-        sw_b = None if sample_weight is None else sample_weight[indices]
+        sw_b = None
     else:
         X_b, y_b = X, y
         sw_b = sample_weight
@@ -131,14 +137,14 @@ class RandomSGForest(BaseEstimator, ABC):
         *,
         criterion: str,
         branching_factor: int = 2,
-        max_depth: int | None = 4,
+        max_depth: int | None = 6,
         max_leaf_nodes: int | None = None,
-        min_samples_leaf: int = 4,
-        min_impurity_decrease: float = 1.0,
+        min_samples_leaf: int = 16,
+        min_impurity_decrease: float = 0.0,
         inner_max_depth: int | None = None,
-        inner_max_leaf_nodes: int = 32,
-        inner_min_samples_leaf: int = 13,
-        inner_min_impurity_decrease: float = 0.01,
+        inner_max_leaf_nodes: int = 8,
+        inner_min_samples_leaf: int = 16,
+        inner_min_impurity_decrease: float = 0.05,
         inner_discretizer: Literal["univariate", "multivariate"] = "multivariate",
         coordinate_descent_max_iters: int = 10,
         coordinate_descent_patience: int = 5,
@@ -206,9 +212,7 @@ class RandomSGForest(BaseEstimator, ABC):
         self.n_outputs_ = n_outputs
         self.n_features_in_ = X32.shape[1]
         self.feature_names_in_ = (
-            np.asarray(column_names, dtype=object)
-            if column_names is not None
-            else None
+            np.asarray(column_names, dtype=object) if column_names is not None else None
         )
 
         self.processed_features_ = _configure_processed_features(
@@ -229,6 +233,11 @@ class RandomSGForest(BaseEstimator, ABC):
             for _ in range(int(self.n_estimators))
         ]
 
+        sampling_probs: np.ndarray | None = None
+        if self.bootstrap and sw is not None:
+            sw64 = np.asarray(sw, dtype=np.float64)
+            sampling_probs = sw64 / sw64.sum()
+
         fit_args = (
             bool(self.bootstrap),
             n_samples,
@@ -236,6 +245,7 @@ class RandomSGForest(BaseEstimator, ABC):
             X32,
             y_target,
             sw,
+            sampling_probs,
             tree_kw,
             self._make_tree,
             self.processed_features_,

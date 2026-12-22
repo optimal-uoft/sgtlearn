@@ -11,6 +11,7 @@ from sklearn.tree import DecisionTreeClassifier
 from sgtlearn import (
     RandomSGForestClassifier,
     SGTClassifier,
+    TAO_refine,
     export_text,
 )
 from tests.constants import algorithm_params
@@ -47,16 +48,23 @@ def _upsample_for_sklearn(
 
 
 def test_fit_requires_exactly_one_of_y_or_y_probs() -> None:
+    from sklearn.utils.estimator_checks import check_requires_y_none
+
     X = np.array([[0.0, 1.0], [1.0, 0.0], [2.0, 1.0], [3.0, 0.0]])
     y = np.array([0, 1, 0, 1])
     y_probs = np.array([[0.9, 0.1], [0.2, 0.8], [0.7, 0.3], [0.1, 0.9]])
 
     for est_cls in (SGTClassifier, RandomSGForestClassifier):
         est = est_cls()
-        with pytest.raises(ValueError, match="Either y or y_probs"):
+        with pytest.raises(
+            ValueError, match="requires y to be passed, but the target y is None"
+        ):
             est.fit(X)
-        with pytest.raises(ValueError, match="Either y or y_probs"):
+        with pytest.raises(
+            ValueError, match="requires y to be passed, but the target y is None"
+        ):
             est.fit(X, y=None, y_probs=None)
+        check_requires_y_none(est_cls.__name__, est)
         with pytest.raises(ValueError, match="not both"):
             est.fit(X, y, y_probs=y_probs)
         with pytest.raises(ValueError, match="not both"):
@@ -397,3 +405,127 @@ def test_random_sgforest_classifier_fit_y_probs_single_and_multioutput() -> None
     assert probas[0].shape == (len(X), 3)
     assert probas[1].shape == (len(X), 2)
     assert forest_multi.predict(X).shape == (len(X), 2)
+
+
+def test_tao_refine_after_y_probs_rejects_invalid_labels() -> None:
+    X, y = load_iris(return_X_y=True)
+    y_probs = LogisticRegression(max_iter=500).fit(X, y).predict_proba(X)
+    clf = SGTClassifier(max_depth=3, min_samples_leaf=4, random_state=0).fit(
+        X, y=None, y_probs=y_probs
+    )
+
+    for bad_y in (
+        np.full(len(X), 999, dtype=np.int64),
+        np.full(len(X), -1, dtype=np.int64),
+        np.full(len(X), 0.5, dtype=np.float64),
+    ):
+        with pytest.raises(ValueError):
+            TAO_refine(clf, X, bad_y, n_runs=1)
+
+    # Valid integer labels in [0, 3) still refine cleanly.
+    TAO_refine(clf, X, y, n_runs=1)
+    assert clf.predict(X).shape == (len(X),)
+
+
+def test_read_only_arrays_fit_and_predict() -> None:
+    X, y = load_iris(return_X_y=True)
+    X_ro = np.ascontiguousarray(X, dtype=np.float32)
+    X_ro.setflags(write=False)
+    y_ro = np.ascontiguousarray(y, dtype=np.int64)
+    y_ro.setflags(write=False)
+    P_ro = np.ascontiguousarray(_one_hot(y, 3), dtype=np.float64)
+    P_ro.setflags(write=False)
+
+    clf_hard = SGTClassifier(max_depth=3, random_state=0).fit(X_ro, y_ro)
+    clf_soft = SGTClassifier(max_depth=3, random_state=0).fit(
+        X_ro, y=None, y_probs=P_ro
+    )
+    np.testing.assert_allclose(
+        clf_soft.predict_proba(X_ro), clf_hard.predict_proba(X_ro), atol=1e-12
+    )
+
+
+def test_extreme_weight_dynamic_range_y_probs() -> None:
+    X = np.array([[0.0], [1.0], [2.0], [3.0]], dtype=np.float32)
+    y_probs = np.array(
+        [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0]], dtype=np.float64
+    )
+    sw = np.array([1e12, 1.0, 1.0, 1.0], dtype=np.float32)
+
+    clf = SGTClassifier(
+        criterion="gini",
+        max_depth=2,
+        min_samples_leaf=1,
+        inner_min_samples_leaf=1,
+        inner_min_impurity_decrease=0.0,
+        random_state=0,
+    ).fit(X, y=None, y_probs=y_probs, sample_weight=sw)
+    proba = clf.predict_proba(X)
+    np.testing.assert_allclose(proba[2:], [[0.0, 1.0], [0.0, 1.0]], atol=1e-12)
+
+
+def test_weight_validation_edge_cases() -> None:
+    X, y = load_iris(return_X_y=True)
+    P = _one_hot(y, 3)
+
+    # float32 underflow of sample_weight to all zeros must fail cleanly.
+    sw_underflow = np.full(len(X), 1e-50, dtype=np.float64)
+    with pytest.raises(ValueError, match="underflows"):
+        SGTClassifier(random_state=0).fit(X, y, sample_weight=sw_underflow)
+    with pytest.raises(ValueError, match="underflows"):
+        SGTClassifier(random_state=0).fit(
+            X, y=None, y_probs=P, sample_weight=sw_underflow
+        )
+
+    # String class_weight (e.g. "balanced") must not be treated as a sequence of chars.
+    with pytest.raises(TypeError, match="class_weight"):
+        SGTClassifier(class_weight="balanced", random_state=0).fit(X, y)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="class_weight"):
+        SGTClassifier(class_weight="balanced", random_state=0).fit(  # type: ignore[arg-type]
+            X, y=None, y_probs=P
+        )
+
+    # All-zero class weights must fail cleanly for both hard and soft targets.
+    zero_cw = {0: 0.0, 1: 0.0, 2: 0.0}
+    with pytest.raises(ValueError, match="at least one positive"):
+        SGTClassifier(class_weight=zero_cw, random_state=0).fit(X, y)
+    with pytest.raises(ValueError, match="at least one positive"):
+        SGTClassifier(class_weight=zero_cw, random_state=0).fit(X, y=None, y_probs=P)
+
+
+def test_check_input_false_validation_guards() -> None:
+    clf = SGTClassifier(random_state=0)
+    clf.classes_ = np.array([0, 1])
+    clf.n_classes_ = 2
+
+    # Empty X must raise ValueError rather than hitting C++ n-1 underflow.
+    with pytest.raises(ValueError, match="non-empty"):
+        clf.fit(
+            np.empty((0, 3), dtype=np.float32),
+            y=None,
+            y_probs=np.empty((0, 2), dtype=np.float64),
+            check_input=False,
+        )
+
+    # Mismatched len(classes_) vs n_classes_ must raise ValueError.
+    clf.classes_ = np.array([0, 1, 2])
+    clf.n_classes_ = 2
+    with pytest.raises(ValueError, match="must equal"):
+        clf.fit(
+            np.ones((4, 2), dtype=np.float32),
+            y=None,
+            y_probs=np.full((4, 2), 0.5, dtype=np.float64),
+            check_input=False,
+        )
+
+    # 1-D preset classes_ for multi-output y_probs must raise ValueError.
+    clf.classes_ = np.array([0, 1])
+    clf.n_classes_ = [2, 2]
+    p = np.full((4, 2), 0.5, dtype=np.float64)
+    with pytest.raises(ValueError, match="entry per output"):
+        clf.fit(
+            np.ones((4, 2), dtype=np.float32),
+            y=None,
+            y_probs=[p, p],
+            check_input=False,
+        )

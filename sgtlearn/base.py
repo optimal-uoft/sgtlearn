@@ -158,12 +158,23 @@ def _validate_classification_X_y(
 
 def _split_y_probs_outputs(y_probs: Any) -> list[Any]:
     """Normalize ``y_probs`` to a list of per-output 2-D array-likes."""
-    if (
-        isinstance(y_probs, (list, tuple))
-        and len(y_probs) > 0
-        and any(np.asarray(item).ndim >= 2 for item in y_probs)
-    ):
-        return list(y_probs)
+    if isinstance(y_probs, (list, tuple)) and len(y_probs) > 0:
+        first = y_probs[0]
+        if isinstance(first, np.ndarray):
+            if first.ndim >= 2:
+                return list(y_probs)
+            return [y_probs]
+        if (
+            isinstance(first, (list, tuple))
+            and len(first) > 0
+            and isinstance(first[0], (list, tuple, np.ndarray))
+        ):
+            return list(y_probs)
+        try:
+            if np.ndim(first) >= 2:
+                return list(y_probs)
+        except ValueError:
+            return list(y_probs)
     return [y_probs]
 
 
@@ -217,12 +228,15 @@ def _validate_classification_X_y_probs(
             raise ValueError(
                 f"{estimator_name} requires at least two classes per output."
             )
-        if np.any(p < 0.0):
+        if float(p.min()) < 0.0:
             raise ValueError("y_probs must be non-negative.")
         row_sums = p.sum(axis=1)
-        if not np.allclose(row_sums, 1.0, atol=1e-5, rtol=1e-5):
+        max_dev = max(
+            abs(float(row_sums.min()) - 1.0), abs(float(row_sums.max()) - 1.0)
+        )
+        if max_dev > 2e-5:
             raise ValueError("Each row of y_probs must sum to 1.")
-        if np.max(np.abs(row_sums - 1.0)) > 1e-12:
+        if max_dev > 1e-12:
             p = np.ascontiguousarray(p / row_sums[:, None], dtype=np.float64)
         probs_list.append(p)
 
@@ -337,7 +351,20 @@ class _IdentityLabelEncoder(LabelEncoder):
         )
 
     def transform(self, y: np.ndarray) -> np.ndarray:
-        return np.asarray(y, dtype=np.int64).ravel()
+        arr = np.asarray(y).ravel()
+        if not np.issubdtype(arr.dtype, np.integer):
+            raise ValueError(
+                f"y contains non-integer labels (dtype={arr.dtype}) for "
+                f"classes {self.classes_.tolist()}."
+            )
+        codes = arr.astype(np.int64, copy=False)
+        n_classes = len(self.classes_)
+        if codes.size and (int(codes.min()) < 0 or int(codes.max()) >= n_classes):
+            raise ValueError(
+                f"y contains labels outside [0, {n_classes}); "
+                f"got range [{int(codes.min())}, {int(codes.max())}]."
+            )
+        return codes
 
 
 class BaseShapeCART(BaseEstimator):
@@ -520,8 +547,7 @@ class BaseShapeCART(BaseEstimator):
     def get_depth(self) -> int:
         """Return the depth of the fitted outer tree."""
         check_is_fitted(self, attributes=("_est",))
-        nodes = self._est.tree_export()["nodes"]
-        return max((int(node["depth"]) for node in nodes), default=0)
+        return int(self._est.depth)
 
     def get_n_leaves(self) -> int:
         """Return the number of leaves in the fitted outer tree."""
@@ -575,18 +601,50 @@ def _normalize_tree_export(tree: dict) -> dict:
     return tree
 
 
-def _renormalize_proba(proba: Any) -> np.ndarray:
-    """Cast native float32 probabilities to float64 and renormalize each row.
-
-    The cast alone leaves row sums ~1e-8 from one; rows summing to zero
-    (zero-weight leaves) are left unchanged.
-    """
-    p = np.array(proba, dtype=np.float64, copy=True)
-    sums = p.sum(axis=1, keepdims=True)
-    if sums.all():
-        p /= sums
-        return p
-    return np.divide(p, sums, out=p, where=sums > 0)
+def _resolve_preset_classes(
+    est: Any, n_outputs: int, *, target_name: str
+) -> tuple[list[np.ndarray], list[int]]:
+    """Validate and unpack preset ``classes_`` / ``n_classes_`` for ``check_input=False``."""
+    preset_classes = getattr(est, "classes_", None)
+    preset_n_classes = getattr(est, "n_classes_", None)
+    if preset_classes is None or preset_n_classes is None:
+        raise ValueError(
+            "SGTClassifier.fit(check_input=False) requires classes_ and "
+            "n_classes_ to be set by the caller before fit."
+        )
+    if n_outputs == 1 and not isinstance(preset_classes, (list, tuple)):
+        classes_list = [np.asarray(preset_classes)]
+        n_arr = np.atleast_1d(preset_n_classes)
+        if n_arr.size != 1:
+            raise ValueError(
+                "SGTClassifier.fit(check_input=False) requires a single "
+                f"n_classes_ entry for 1 output; got {n_arr.size}."
+            )
+        n_classes_list = [int(n_arr[0])]
+    else:
+        if not isinstance(preset_classes, (list, tuple)):
+            raise ValueError(
+                "SGTClassifier.fit(check_input=False) requires one "
+                f"classes_ and n_classes_ entry per output (a sequence of "
+                f"{n_outputs} arrays); {target_name} has {n_outputs} outputs."
+            )
+        classes_list = [np.asarray(c) for c in preset_classes]
+        n_classes_list = [int(k) for k in np.atleast_1d(preset_n_classes)]
+        if len(classes_list) != n_outputs or len(n_classes_list) != n_outputs:
+            raise ValueError(
+                "SGTClassifier.fit(check_input=False) requires one "
+                f"classes_ and n_classes_ entry per output; {target_name} has "
+                f"{n_outputs} outputs."
+            )
+    if any(k < 2 for k in n_classes_list):
+        raise ValueError("SGTClassifier requires at least two classes per output.")
+    for o, (c_arr, k) in enumerate(zip(classes_list, n_classes_list)):
+        if c_arr.ndim != 1 or len(c_arr) != k:
+            raise ValueError(
+                f"classes_[{o}] length ({len(c_arr) if c_arr.ndim == 1 else c_arr.shape}) "
+                f"must equal n_classes_[{o}] ({k})."
+            )
+    return classes_list, n_classes_list
 
 
 class SGTClassifier(ClassifierMixin, BaseShapeCART):
@@ -860,7 +918,10 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         """
         if (y is None) == (y_probs is None):
             if y is None:
-                raise ValueError("Either y or y_probs must be provided.")
+                raise ValueError(
+                    f"{type(self).__name__} requires y to be passed, but the "
+                    "target y is None (pass either y or y_probs)."
+                )
             raise ValueError("Specify exactly one of y or y_probs, not both.")
 
         column_names = _column_names_from_X(X)
@@ -883,40 +944,25 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
                 )
                 n_outputs = len(probs_list)
             else:
-                preset_classes = getattr(self, "classes_", None)
-                preset_n_classes = getattr(self, "n_classes_", None)
-                if preset_classes is None or preset_n_classes is None:
-                    raise ValueError(
-                        "SGTClassifier.fit(check_input=False) requires classes_ and "
-                        "n_classes_ to be set by the caller before fit."
-                    )
                 X32 = _as_native_X(np.asarray(X))
+                if X32.ndim != 2 or X32.shape[0] == 0:
+                    raise ValueError(
+                        f"X must be a non-empty 2-D array; got shape {X32.shape}."
+                    )
                 probs_list = [
                     np.ascontiguousarray(p, dtype=np.float64)
                     for p in _split_y_probs_outputs(y_probs)
                 ]
                 n_outputs = len(probs_list)
-                if n_outputs == 1 and not isinstance(preset_classes, (list, tuple)):
-                    classes_list = [np.asarray(preset_classes)]
-                    n_classes_list = [int(preset_n_classes)]
-                else:
-                    classes_list = [np.asarray(c) for c in preset_classes]
-                    n_classes_list = [int(k) for k in np.atleast_1d(preset_n_classes)]
-                    if (
-                        len(classes_list) != n_outputs
-                        or len(n_classes_list) != n_outputs
-                    ):
-                        raise ValueError(
-                            "SGTClassifier.fit(check_input=False) requires one "
-                            f"classes_ and n_classes_ entry per output; y_probs has "
-                            f"{n_outputs} outputs."
-                        )
-                if any(k < 2 for k in n_classes_list):
-                    raise ValueError(
-                        "SGTClassifier requires at least two classes per output."
-                    )
+                classes_list, n_classes_list = _resolve_preset_classes(
+                    self, n_outputs, target_name="y_probs"
+                )
                 for o, p in enumerate(probs_list):
-                    if p.ndim != 2 or p.shape[0] != X32.shape[0]:
+                    if p.ndim != 2:
+                        raise ValueError(
+                            f"y_probs output {o} must be 2-D; got {p.ndim}-D."
+                        )
+                    if p.shape[0] != X32.shape[0]:
                         raise ValueError(
                             "X and y_probs must have the same number of samples."
                         )
@@ -944,33 +990,16 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             )
             n_outputs = y_enc.shape[1]
         else:
-            preset_classes = getattr(self, "classes_", None)
-            preset_n_classes = getattr(self, "n_classes_", None)
-            if preset_classes is None or preset_n_classes is None:
-                raise ValueError(
-                    "SGTClassifier.fit(check_input=False) requires classes_ and "
-                    "n_classes_ to be set by the caller before fit."
-                )
             X32 = _as_native_X(np.asarray(X))
-            y2, n_outputs = as_output_matrix(y)
-            if n_outputs == 1 and not isinstance(preset_classes, (list, tuple)):
-                preset = [_IdentityLabelEncoder(np.asarray(preset_classes))]
-                n_classes_list = [int(preset_n_classes)]
-            else:
-                classes_seq = list(preset_classes)
-                n_classes_seq = list(np.atleast_1d(preset_n_classes))
-                if len(classes_seq) != n_outputs or len(n_classes_seq) != n_outputs:
-                    raise ValueError(
-                        "SGTClassifier.fit(check_input=False) requires one "
-                        f"classes_ and n_classes_ entry per output; y has "
-                        f"{n_outputs} outputs."
-                    )
-                preset = [_IdentityLabelEncoder(np.asarray(c)) for c in classes_seq]
-                n_classes_list = [int(k) for k in n_classes_seq]
-            if any(k < 2 for k in n_classes_list):
+            if X32.ndim != 2 or X32.shape[0] == 0:
                 raise ValueError(
-                    "SGTClassifier requires at least two classes per output."
+                    f"X must be a non-empty 2-D array; got shape {X32.shape}."
                 )
+            y2, n_outputs = as_output_matrix(y)
+            classes_list, n_classes_list = _resolve_preset_classes(
+                self, n_outputs, target_name="y"
+            )
+            preset = [_IdentityLabelEncoder(c) for c in classes_list]
             y_enc, encoders, classes_list, n_classes_list = (
                 encode_classification_targets(y2, encoders=preset)
             )
@@ -1006,7 +1035,10 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
             assert probs_list is not None
             y_probs_native = _pack_native_y_probs(probs_list)
             est.fit_probs(
-                X32, y_probs_native, sample_weight=sw, features=resolved_features.to_native()
+                X32,
+                y_probs_native,
+                sample_weight=sw,
+                features=resolved_features.to_native(),
             )
         else:
             assert y_enc is not None
@@ -1034,10 +1066,7 @@ class SGTClassifier(ClassifierMixin, BaseShapeCART):
         )
 
     def _predict_proba_native(self, X32: np.ndarray) -> Any:
-        proba = self._est.predict_proba(X32)
-        if self.n_outputs_ == 1:
-            return _renormalize_proba(proba)
-        return [_renormalize_proba(p) for p in proba]
+        return self._est.predict_proba(X32)
 
     def predict_proba(self, X: np.ndarray) -> Any:
         """Class probabilities aligned with :attr:`classes_`.

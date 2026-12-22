@@ -16,8 +16,12 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
     double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
     const arma::Row<float> &sampleWeights) {
+  if (features.empty())
+    throw std::invalid_argument("features must be non-empty");
   if (y.n_cols != X.n_cols)
     throw std::invalid_argument("y columns must equal X.n_cols");
+  if (sampleWeights.n_elem != 0 && sampleWeights.n_elem != X.n_cols)
+    throw std::invalid_argument("sampleWeights length must equal X.n_cols");
   if (features(0) >= X.n_rows)
     throw std::invalid_argument("features(0) must be < X.n_rows");
   const size_t nOutputs = static_cast<size_t>(y.n_rows);
@@ -25,7 +29,8 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     throw std::invalid_argument(
         "nClassesPerOutput length must equal y.n_rows");
   feature = features(0);
-  const auto sort = missing_values::sort_index_finite_first(X.row(feature));
+  const arma::frowvec featRow = X.row(feature);
+  const auto sort = missing_values::sort_index_finite_first(featRow);
   const arma::uword n_finite =
       static_cast<arma::uword>(sort.first_non_finite_index);
 
@@ -50,16 +55,19 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     this->nanInSampleIndices_.push_back(static_cast<size_t>(idx));
   }
 
-  if (n_finite == 0)
+  if (n_finite == 0) {
+    this->resetTrainedOutputs();
     return;
-  const arma::uvec finiteOrder = sort.order.subvec(0, n_finite - 1);
+  }
+  const arma::uvec finiteOrder =
+      n_finite == X.n_cols ? sort.order : sort.order.subvec(0, n_finite - 1);
   arma::Mat<size_t> sortedY(nOutputs, n_finite);
   for (arma::uword i = 0; i < n_finite; ++i)
     for (size_t o = 0; o < nOutputs; ++o)
       sortedY(o, i) = y(o, finiteOrder(i));
   arma::frowvec sortedX(n_finite);
   for (arma::uword i = 0; i < n_finite; ++i)
-    sortedX(i) = X(feature, finiteOrder(i));
+    sortedX(i) = featRow(finiteOrder(i));
   arma::frowvec sortedWeights =
       this->sortedSampleWeights(finiteOrder, sampleWeights);
 
@@ -74,8 +82,12 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     const std::vector<size_t> &nClassesPerOutput, size_t minLeafSize,
     double minGainSplit, size_t maxDepth, size_t maxLeafNodes,
     const arma::Row<float> &sampleWeights) {
+  if (features.empty())
+    throw std::invalid_argument("features must be non-empty");
   if (yProbs.n_cols != X.n_cols)
     throw std::invalid_argument("yProbs columns must equal X.n_cols");
+  if (sampleWeights.n_elem != 0 && sampleWeights.n_elem != X.n_cols)
+    throw std::invalid_argument("sampleWeights length must equal X.n_cols");
   if (features(0) >= X.n_rows)
     throw std::invalid_argument("features(0) must be < X.n_rows");
   const size_t nOutputs = nClassesPerOutput.size();
@@ -90,7 +102,8 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
         "yProbs rows must equal sum(nClassesPerOutput)");
 
   feature = features(0);
-  const auto sort = missing_values::sort_index_finite_first(X.row(feature));
+  const arma::frowvec featRow = X.row(feature);
+  const auto sort = missing_values::sort_index_finite_first(featRow);
   const arma::uword n_finite =
       static_cast<arma::uword>(sort.first_non_finite_index);
 
@@ -117,16 +130,19 @@ void UnivariateClassificationDiscretizer<Tsplitter>::Train(
     this->nanInSampleIndices_.push_back(static_cast<size_t>(idx));
   }
 
-  if (n_finite == 0)
+  if (n_finite == 0) {
+    this->resetTrainedOutputs();
     return;
-  const arma::uvec finiteOrder = sort.order.subvec(0, n_finite - 1);
+  }
+  const arma::uvec finiteOrder =
+      n_finite == X.n_cols ? sort.order : sort.order.subvec(0, n_finite - 1);
   arma::mat sortedYProbs(totalClasses, n_finite);
   const size_t colBytes = totalClasses * sizeof(double);
   for (arma::uword i = 0; i < n_finite; ++i)
     std::memcpy(sortedYProbs.colptr(i), yProbs.colptr(finiteOrder(i)), colBytes);
   arma::frowvec sortedX(n_finite);
   for (arma::uword i = 0; i < n_finite; ++i)
-    sortedX(i) = X(feature, finiteOrder(i));
+    sortedX(i) = featRow(finiteOrder(i));
   arma::frowvec sortedWeights =
       this->sortedSampleWeights(finiteOrder, sampleWeights);
 

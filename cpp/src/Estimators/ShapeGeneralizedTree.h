@@ -45,6 +45,7 @@ public:
   size_t rootIndex() const { return rootIndex_; }
   size_t numLeaves() const;
   size_t numNodes() const;
+  size_t depth() const;
   bool isFitted() const { return fitted_; }
   size_t nOutputs() const { return nOutputs_; }
   bool hasPairNodes() const;

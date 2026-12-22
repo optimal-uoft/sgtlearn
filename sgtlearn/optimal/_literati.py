@@ -13,8 +13,8 @@ class _BaseLiterati(BaseEstimator):
     def __init__(
         self,
         max_depth=5,
-        lambda_=1e-5,
-        alpha_=1e-5,
+        lambda_=1e-6,
+        alpha_=1e-6,
         max_order=2,
         time_limit=300.0,
         max_iter=-1,
@@ -231,9 +231,9 @@ class LiteratiClassifier(ClassifierMixin, _BaseLiterati):
     ----------
     max_depth : int, default=5
         Maximum depth of the tree.
-    lambda_ : float, default=1e-5
+    lambda_ : float, default=1e-6
         Nonnegative per-split complexity penalty, normalized per sample.
-    alpha_ : float, default=1e-5
+    alpha_ : float, default=1e-6
         Nonnegative penalty per extra change point beyond the first
         (active when ``max_order > 1``), normalized per sample.
     max_order : int, default=2
@@ -392,9 +392,9 @@ class LiteratiRegressor(RegressorMixin, _BaseLiterati):
     ----------
     max_depth : int, default=5
         Maximum depth of the tree.
-    lambda_ : float, default=1e-5
+    lambda_ : float, default=1e-6
         Nonnegative per-split complexity penalty, normalized per sample.
-    alpha_ : float, default=1e-5
+    alpha_ : float, default=1e-6
         Nonnegative penalty per extra change point beyond the first
         (active when ``max_order > 1``), normalized per sample.
     max_order : int, default=2
