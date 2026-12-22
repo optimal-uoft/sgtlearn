@@ -21,7 +21,12 @@ Fitted estimators expose :meth:`~LiteratiClassifier.tree_export`, which returns
 the common dictionary format accepted by :func:`~sgtlearn.plot_tree`,
 :func:`~sgtlearn.export_text`, and :func:`~sgtlearn.export_graphviz` (see
 :doc:`plotting`), as well as :meth:`~LiteratiClassifier.export_tree` for
-preorder node dictionaries. See :doc:`../tutorials/literati` for a worked
+preorder node dictionaries. :class:`LiteratiClassifier` also provides native
+:meth:`~LiteratiClassifier.predict_proba`,
+:meth:`~LiteratiClassifier.predict_log_proba`,
+:meth:`~LiteratiClassifier.get_depth`, and
+:meth:`~LiteratiClassifier.get_n_leaves` matching scikit-learn's
+``DecisionTreeClassifier`` API. See :doc:`../tutorials/literati` for a worked
 example.
 
 LiteratiClassifier

@@ -6,11 +6,11 @@
 
 **Using a coding agent?** Point it at [docs/agents.md](docs/agents.md) (or the [published guide](https://sgtlearn.readthedocs.io/en/latest/agents.html)).
 
-## What's Included in v1.0.0
+## What's Included in v1.1.0
 
-- **ShapeCART (`SGTClassifier`, `SGTRegressor`)**: Fast native induction with `inner_discretizer="multivariate"` (joint cross-feature binning, default 32 bins via `inner_max_leaf_nodes=32`), multi-way branching (`branching_factor`), opt-in bivariate splits (`pairwise_candidates`), multi-output targets, and learned missing-value routing.
-- **Random Forests (`RandomSGForestClassifier`, `RandomSGForestRegressor`)**: Parallel bootstrap ensembles of SGTs.
-- **Optimal SGTs (`sgtlearn.optimal`)**: `LiteratiClassifier` and `LiteratiRegressor` — anytime optimal shape-generalized trees with certified primal/dual bounds.
+- **ShapeCART (`SGTClassifier`, `SGTRegressor`)**: Fast native induction with `inner_discretizer="multivariate"` (joint cross-feature binning, default 8 bins via `inner_max_leaf_nodes=8`), root-weight-normalized outer penalties, multi-way branching (`branching_factor`), opt-in bivariate splits (`pairwise_candidates`), multi-output targets, native soft-probability fitting (`y_probs`) for [model distillation](docs/tutorials/distilling-tabular-foundation-models.ipynb), and learned missing-value routing.
+- **Random Forests (`RandomSGForestClassifier`, `RandomSGForestRegressor`)**: Parallel bootstrap ensembles of SGTs with weighted bootstrap resampling and native `y_probs` support.
+- **Optimal SGTs (`sgtlearn.optimal`)**: `LiteratiClassifier` and `LiteratiRegressor` — anytime optimal shape-generalized trees with certified primal/dual bounds, native `predict_proba` / `predict_log_proba`, and scikit-learn tree API parity (`get_depth`, `get_n_leaves`).
 - **Post-Fit Refinement (`TAO_refine`)**: Explicit Tree-Alternating Optimization for fitted ShapeCART trees and forests.
 - **Unified Inspection (`plot_tree`, `export_text`, `export_graphviz`)**: Visualize node shape functions and export rules or DOT graphs for both ShapeCART and Literati trees.
 - **Tuning Helpers (`sgtlearn.tune`)**: Recommended scikit-learn grids and Optuna search spaces for ShapeCART (`suggested_params`, `suggest_params`) and Literati (`suggested_literati_params`, `suggest_literati_params`).
@@ -86,7 +86,7 @@ Full documentation: https://sgtlearn.readthedocs.io/en/latest/
 - **TAO separated from estimator constructors** ([#93](https://github.com/optimal-uoft/sgtlearn/issues/93)):
   `tao_n_runs`, `tao_lambda`, and `tao_pair_scale` were removed from tree and forest constructors, and `use_tao` was removed from `suggest_params` / `suggested_params`. `fit()` runs ShapeCART only (preserving impurity-based `feature_importances_`). Call `TAO_refine(model, X_train, y_train, ...)` explicitly after fitting.
 - **Multivariate inner discretizer default**:
-  ShapeCART and Literati default to `inner_discretizer="multivariate"` (with `inner_max_leaf_nodes=32` on ShapeCART). Pass `inner_discretizer="univariate"` for independent per-feature 1D inner trees.
+  ShapeCART and Literati default to `inner_discretizer="multivariate"` (with `inner_max_leaf_nodes=8` on ShapeCART). Pass `inner_discretizer="univariate"` for independent per-feature 1D inner trees.
 
 ## Developer Setup
 

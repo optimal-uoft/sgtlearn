@@ -48,6 +48,20 @@ columns does not scale the data term. Return shapes match scikit-learn:
   output). Weights combine multiplicatively into a single ``sample_weight``
   vector.
 
+Soft-probability fitting (``y_probs``)
+--------------------------------------
+
+:class:`~sgtlearn.SGTClassifier` and
+:class:`~sgtlearn.RandomSGForestClassifier` natively fit on soft class
+probability matrices via ``fit(X, y=None, y_probs=...)`` without sample
+duplication. ``y_probs`` accepts a single 2-D array of shape
+``(n_samples, n_classes)`` or a list of per-output 2-D arrays (for multi-output
+classification) with non-negative rows summing to 1. Impurity calculations use
+the soft class masses directly in C++ while keeping unweighted sample counts
+for ``min_samples_leaf`` and ``inner_min_samples_leaf``. See
+:doc:`../tutorials/distilling-tabular-foundation-models` for a teacher-agnostic
+distillation walkthrough.
+
 Regularized outer growth
 ------------------------
 

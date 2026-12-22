@@ -1,6 +1,6 @@
 # sgtlearn
 
-> Python estimators with a C++ backend for Shape Generalized Trees (ShapeCART), random forests (`RandomSGForest*`), anytime optimal SGTs (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`), explicit `TAO_refine`, and unified plotting/export (`plot_tree`, `export_text`, `export_graphviz`). Default inner discretization is `inner_discretizer="multivariate"` (`inner_max_leaf_nodes=8` on ShapeCART); `"univariate"` is also supported.
+> Python estimators with a C++ backend for Shape Generalized Trees (ShapeCART), weighted-bootstrap random forests (`RandomSGForest*`), anytime optimal SGTs (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`), explicit `TAO_refine`, native soft-probability distillation (`y_probs`), `predict_proba`/`predict_log_proba`/`get_depth`/`get_n_leaves`, and unified plotting/export (`plot_tree`, `export_text`, `export_graphviz`). Default inner discretization is `inner_discretizer="multivariate"` (`inner_max_leaf_nodes=8` on ShapeCART; `lambda_=1e-6`, `alpha_=1e-6` on Literati); `"univariate"` is also supported.
 
 ## Start here
 

@@ -2,7 +2,7 @@
 
 `sgtlearn` fits Shape Generalized Trees (SGTs) with ShapeCART (`SGTClassifier`, `SGTRegressor`), random forests (`RandomSGForestClassifier`, `RandomSGForestRegressor`), and anytime optimal SGTs with Literati (`sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor`). Each internal node applies a learnable, axis-aligned shape function over one feature (or an opt-in pair of features in ShapeCART).
 
-The recipes below target **sgtlearn 1.0.0**.
+The recipes below target **sgtlearn 1.1.0**.
 Install with `python -m pip install sgtlearn` (wheels for CPython 3.11–3.14 on Linux, macOS, and Windows; no compiler needed). Install `python -m pip install "sgtlearn[tune]"` for Optuna and `pandas` for DataFrame inputs.
 
 ## Fit, compare, and inspect
@@ -88,14 +88,14 @@ Best practices for Literati:
 
 - **Low switchpoints (`max_order` 2–3) vs. high switchpoints:** Keep Literati at `max_order` 2 or 3 (few change points per split). If the problem benefits from high-switchpoint shape functions (many bins/change points per node), use **ShapeCART** (and optionally **`TAO_refine`**) instead — see [Choosing an Algorithm](algorithms.rst).
 - **Always set `time_limit`:** Literati is an anytime solver (default `time_limit=300.0`). Set a tight per-fit budget (e.g., `2.0`–`15.0`s) inside CV searches and inspect `is_solved()`, `root_dual`, and `root_primal` to see whether the tree is proven optimal or stopped at the best incumbent.
-- **Tune `lambda_` and `alpha_` with `alpha_ <= lambda_`:** For classification, start in `1e-5`–`1e-2` (log-spaced) with `alpha_ <= lambda_`; for regression, scale both with target variance. Prefer `inner_discretizer="multivariate"` (default) and compact `n_candidates_list` schedules (`(8, 8)`, `(16, 8)`) before trying `"univariate"`.
-- **Constraints:** `LiteratiClassifier` and `LiteratiRegressor` require finite `float64` numeric `X` and `y` (no NaNs), use binary univariate splits only, and do not use `TAO_refine`.
+- **Tune `lambda_` and `alpha_` with `alpha_ <= lambda_`:** Both default to `1e-6` (`inner_discretizer="multivariate"`). For classification, search `1e-6`–`1e-2` (log-spaced) with `alpha_ <= lambda_`; for regression, scale both with target variance. Prefer compact `n_candidates_list` schedules (`(8, 8)`, `(16, 8)`) before trying `"univariate"`.
+- **Sklearn parity & constraints:** `LiteratiClassifier` natively supports `predict_proba()`, `predict_log_proba()`, `get_depth()`, and `get_n_leaves()` (matching `SGTClassifier`). Both Literati estimators require finite `float64` numeric `X` and `y` (no NaNs), use binary univariate splits only, and do not use `TAO_refine`.
 
 ## Hyperparameter tuning
 
 Use `sgtlearn.tune` instead of hand-rolling search spaces:
 
-- **ShapeCART / RandomSGForest**: `suggested_params(use_bivariate=False)` returns sklearn grids for `GridSearchCV` / `RandomizedSearchCV`; `suggest_params(trial, use_bivariate=False)` returns kwargs for an Optuna `Trial` or `FixedTrial`. Both search `inner_discretizer` (`"multivariate"` / `"univariate"`), depth, leaf limits, and penalties.
+- **ShapeCART / RandomSGForest**: `suggested_params(use_bivariate=False)` returns sklearn grids for `GridSearchCV` / `RandomizedSearchCV`; `suggest_params(trial, use_bivariate=False)` returns kwargs for an Optuna `Trial` or `FixedTrial`. Both search `inner_discretizer` (`"multivariate"` / `"univariate"`), depth, leaf limits, and root-weight-normalized penalties (`min_impurity_decrease`, `branching_penalty`, `pairwise_penalty` — scale-invariant to dataset size and uniform `sample_weight` rescaling).
 - **Literati**: `suggested_literati_params()` returns sklearn grids (split by `lambda_` so every combination satisfies `0 <= alpha_ <= lambda_`); `suggest_literati_params(trial)` samples kwargs for Optuna (enforcing `1e-6 <= alpha_ <= lambda_` via per-order `alpha_ratio_order_{2,3}`). Both use `inner_discretizer="multivariate"`. Set resource limits (`time_limit`, `max_iter`, `memory_limit`, `n_jobs`) directly on the estimator.
 - **TAO refinement**: `fit()` runs ShapeCART only. Call `TAO_refine(model, X_train, y_train, n_runs=10)` explicitly after fitting.
 
@@ -126,9 +126,9 @@ Use the same CV folds and metric across candidates. Time one representative fit 
 
 | Import | Purpose |
 | --- | --- |
-| `sgtlearn.SGTClassifier`, `SGTRegressor` | ShapeCART classifier and regressor (`inner_discretizer="multivariate"` default, `inner_max_leaf_nodes=8`). |
-| `sgtlearn.RandomSGForestClassifier`, `RandomSGForestRegressor` | Bootstrap ensembles of SGTs. |
-| `sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor` | Anytime optimal SGTs with primal/dual bounds (`is_solved()`, `root_primal`, `root_dual`). |
+| `sgtlearn.SGTClassifier`, `SGTRegressor` | ShapeCART classifier and regressor (`inner_discretizer="multivariate"`, `inner_max_leaf_nodes=8`, `predict_proba`/`predict_log_proba`, `get_depth`/`get_n_leaves`, native `y_probs`). |
+| `sgtlearn.RandomSGForestClassifier`, `RandomSGForestRegressor` | Parallel weighted-bootstrap ensembles of SGTs (with native `y_probs` on the classifier). |
+| `sgtlearn.optimal.LiteratiClassifier`, `LiteratiRegressor` | Anytime optimal SGTs (`lambda_=1e-6`, `alpha_=1e-6`) with primal/dual bounds (`is_solved()`, `root_primal`, `root_dual`), `predict_proba`/`predict_log_proba`, `get_depth`/`get_n_leaves`. |
 | `sgtlearn.TAO_refine` / `sgtlearn.tao.TAO_refine` | In-place post-fit TAO refinement for ShapeCART trees and forests. |
 | `sgtlearn.plot_tree` | Plot a fitted ShapeCART or Literati tree and its node shape functions. |
 | `sgtlearn.export_text`, `export_graphviz` | Export routing rules or Graphviz DOT for ShapeCART or Literati trees. |

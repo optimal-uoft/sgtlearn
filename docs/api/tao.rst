@@ -25,7 +25,7 @@ TAO parameters
 ``n_runs`` : int, default=1
     Maximum number of bottom-up passes (stops early if a pass makes no change).
 
-``lambda_`` : float, default=1e-4
+``lambda_`` : float, default=1e-5
     Per-sample complexity rate. At each internal node, a non-constant routing
     rule must beat the constant dummy rule by more than ``lambda_ * n_node`` in
     weighted reward units (``n_node`` is the unweighted count of training

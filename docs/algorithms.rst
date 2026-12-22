@@ -39,7 +39,7 @@ At a Glance
      - Same as the fitted ShapeCART tree or forest
      - Binary univariate shape splits only
    * - Inputs & features
-     - ``float32``; learned NaN routing; categorical ``feature_dict``; multi-output
+     - ``float32``; learned NaN routing; categorical ``feature_dict``; multi-output; soft ``y_probs`` (classification)
      - Same as the fitted ShapeCART tree or forest
      - Finite ``float64`` numeric ``X`` and ``y`` only (no NaNs)
 

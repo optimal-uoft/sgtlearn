@@ -76,6 +76,29 @@ v1.0.0
   :func:`~sgtlearn.plot_tree`, :func:`~sgtlearn.export_text`,
   :func:`~sgtlearn.export_graphviz`, and ``sgtlearn.tune`` helpers
 
+v1.1.0
+------
+
+- ✅ Native ``predict_proba``, ``predict_log_proba``, ``get_depth``, and
+  ``get_n_leaves`` with scikit-learn ``DecisionTreeClassifier`` API parity on
+  Literati and ShapeCART estimators (see
+  `issue #111 <https://github.com/optimal-uoft/sgtlearn/issues/111>`_)
+- ✅ Root-weight-normalized outer penalties (``min_impurity_decrease``,
+  ``branching_penalty``, ``pairwise_penalty``), updated ShapeCART and Literati
+  defaults (``inner_max_leaf_nodes=8``, ``lambda_=1e-6``, ``alpha_=1e-6``), and
+  recalibrated ``sgtlearn.tune`` search spaces (see
+  `issue #113 <https://github.com/optimal-uoft/sgtlearn/issues/113>`_)
+- ✅ Native zero-upsampling soft-probability fitting (``fit(X, y=None, y_probs=...)``)
+  in :class:`~sgtlearn.SGTClassifier` and
+  :class:`~sgtlearn.RandomSGForestClassifier` for distilling tabular foundation
+  models and other probabilistic teachers (see
+  `issue #115 <https://github.com/optimal-uoft/sgtlearn/issues/115>`_ and
+  :doc:`tutorials/distilling-tabular-foundation-models`)
+- ✅ Scikit-learn-aligned weighted bootstrap resampling in
+  :class:`~sgtlearn.RandomSGForestClassifier` /
+  :class:`~sgtlearn.RandomSGForestRegressor`, native ``float64``
+  ``predict_proba``, and 1.6×–2.5× faster C++ ShapeCART induction
+
 Planned
 -------
 

@@ -15,7 +15,7 @@ try:
 
     release = _pkg_version("sgtlearn")
 except Exception:  # noqa: BLE001 - fall back to a hardcoded value off-RTD
-    release = "1.0.0"
+    release = "1.1.0"
 version = ".".join(release.split(".")[:2])
 
 # -- Project information -----------------------------------------------------
