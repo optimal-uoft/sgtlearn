@@ -185,30 +185,13 @@ def _pack_native_y_probs(probs_list: Sequence[np.ndarray]) -> np.ndarray:
     return np.ascontiguousarray(np.hstack(probs_list), dtype=np.float64)
 
 
-def _validate_classification_X_y_probs(
-    X: Any,
+def _validate_y_probs_outputs(
     y_probs: Any,
-    sample_weight: Any,
+    n_samples: int,
     *,
-    class_weight: Any,
     estimator_name: str,
-) -> tuple[
-    np.ndarray,
-    list[np.ndarray],
-    list[Any],
-    list[np.ndarray],
-    list[int],
-    np.ndarray | None,
-]:
-    with np.errstate(over="ignore"):
-        X32 = check_array(
-            X,
-            accept_sparse=False,
-            dtype=np.float32,
-            order="C",
-            ensure_all_finite="allow-nan",
-        )
-    n_samples = X32.shape[0]
+) -> list[np.ndarray]:
+    """Validate soft probability matrices for single- or multi-output targets."""
     raw_list = _split_y_probs_outputs(y_probs)
     probs_list: list[np.ndarray] = []
     for raw_p in raw_list:
@@ -239,6 +222,36 @@ def _validate_classification_X_y_probs(
         if max_dev > 1e-12:
             p = np.ascontiguousarray(p / row_sums[:, None], dtype=np.float64)
         probs_list.append(p)
+    return probs_list
+
+
+def _validate_classification_X_y_probs(
+    X: Any,
+    y_probs: Any,
+    sample_weight: Any,
+    *,
+    class_weight: Any,
+    estimator_name: str,
+) -> tuple[
+    np.ndarray,
+    list[np.ndarray],
+    list[Any],
+    list[np.ndarray],
+    list[int],
+    np.ndarray | None,
+]:
+    with np.errstate(over="ignore"):
+        X32 = check_array(
+            X,
+            accept_sparse=False,
+            dtype=np.float32,
+            order="C",
+            ensure_all_finite="allow-nan",
+        )
+    n_samples = X32.shape[0]
+    probs_list = _validate_y_probs_outputs(
+        y_probs, n_samples, estimator_name=estimator_name
+    )
 
     n_classes_list = [int(p.shape[1]) for p in probs_list]
     classes_list = [np.arange(k, dtype=np.int64) for k in n_classes_list]
