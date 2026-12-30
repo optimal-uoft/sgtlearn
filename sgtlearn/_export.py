@@ -878,7 +878,7 @@ def _prepare_export(
     if default_class_indices:
         if not _is_classifier(estimator):
             names_per_output: list[Any] = []
-        elif class_names in (None, False):
+        elif class_names is None or class_names is False:
             names_per_output = [[str(c) for c in range(k)] for k in tree["num_classes"]]
         else:
             names: Any = estimator.classes_ if class_names is True else class_names
@@ -895,9 +895,11 @@ def _prepare_export(
 def _format_regression_value(value: Any, decimals: int, *, none_text: str = "") -> str:
     if value is None:
         return none_text
+    if isinstance(value, np.ndarray) and value.ndim > 0:
+        return _fmt_list(value.tolist(), decimals)
     if isinstance(value, (list, tuple)):
         return _fmt_list(value, decimals)
-    return f"{value:z.{decimals}f}"
+    return f"{float(value):z.{decimals}f}"
 
 
 def _majority_class(counts: Sequence[Sequence[float]], names_per_output: list) -> str:
@@ -922,7 +924,9 @@ def _node_feature_label(
 
 def _first_value(node: dict) -> float | None:
     value = node.get("value")
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple)) or (
+        isinstance(value, np.ndarray) and value.ndim > 0
+    ):
         return float(value[0])
     return None if value is None else float(value)
 
